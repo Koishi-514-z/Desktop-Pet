@@ -7,7 +7,8 @@ import { errorMessage, stringify, summarizeInput, truncate } from '@/agent/utils
  * 控制交给模型的上下文长度：
  * - 工具执行中：上下文超过预算时，把较早的工具结果精简为摘要（保留路径、数量等要点，省略长内容）；
  * - 每一轮结束后：把工具调用整理成紧凑的记录保存在回复上，追问时交给意图识别与工具执行阶段；
- * - 工具调用的轮数用完时：把执行过程整理成文字记录，交给模型总结。
+ * - 工具调用的轮数用完时：把执行过程整理成文字记录，交给模型总结；
+ * - 角色回复阶段：会话很长时只带最近的对话。
  */
 
 // ===== 精简数据 =====
@@ -183,6 +184,42 @@ export function buildToolLog(result: AgentResult): string {
   if (result.error !== undefined) lines.push(`执行出错：${truncate(result.error, LOG_ERROR_LENGTH)}`)
   else if (result.summary.trim()) lines.push(`执行总结：${truncate(result.summary.trim(), LOG_SUMMARY_LENGTH)}`)
   return lines.join('\n')
+}
+
+// ===== 角色回复：对话历史的长度 =====
+
+/**
+ * 角色回复阶段交给模型的对话历史的长度上限，按字数估算（中文大约 1.5～2.5 万 tokens）。
+ * 意图识别与工具执行只看最近几条消息，角色回复则带着整段对话，会话一长每次回复都越来越贵、越来越慢，
+ * 最终超过模型的上下文长度。超过上限时只保留最近的部分：更早的事情由长期记忆负责，相关的记忆会写进系统提示
+ */
+export const DIALOG_BUDGET = 24_000
+
+function contentLength(message: ModelMessage): number {
+  return typeof message.content === 'string' ? message.content.length : JSON.stringify(message.content).length
+}
+
+/**
+ * 对话历史超过 budget 时截掉较早的部分。截掉的长度按 step（默认为预算的一半）取整，所以保留的部分在
+ * budget - step 到 budget 之间，开头只在累计长度每增加 step 时才往后挪一次，而不是每轮挪一条：
+ * 连续多轮请求的开头保持不变，服务商的提示词缓存才能命中。
+ * 保留的部分从用户消息开始（部分服务商要求第一条消息来自用户），并且至少保留最新的一条用户消息
+ */
+export function trimDialog(messages: ModelMessage[], budget = DIALOG_BUDGET, step = Math.ceil(budget / 2)): ModelMessage[] {
+  const lengths = messages.map(contentLength)
+  const total = lengths.reduce((sum, length) => sum + length, 0)
+  if (total <= budget) return messages
+
+  // 要截掉的长度：超出的部分向上取整到 step 的倍数。从开头累计，累计长度达到它的那条消息开始保留
+  const cut = Math.ceil((total - budget) / step) * step
+  let start = 0
+  for (let offset = 0; start < messages.length && offset < cut; start++) offset += lengths[start]!
+  while (start < messages.length && messages[start]!.role !== 'user') start++
+
+  let latestUser = messages.length - 1
+  while (latestUser >= 0 && messages[latestUser]!.role !== 'user') latestUser--
+  if (latestUser === -1) return messages
+  return messages.slice(Math.min(start, latestUser))
 }
 
 // ===== 轮数用完时：执行过程的文字记录，交给模型总结 =====

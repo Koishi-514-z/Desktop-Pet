@@ -123,9 +123,14 @@ IndexTTS Provider 默认地址为 `http://localhost:8000/v1`，服务端需要�
 
 1. **意图识别**（[router.ts](src/agent/router.ts)）：LLM 只看到各技能的名称、描述与示例，判断是闲聊还是任务；是任务时把请求拆成几个步骤，并选出完成所有步骤需要的技能，输出 `{"task": true, "steps": [...], "skills": [...], "reason": "..."}`。例如「提取这段语音的内容，并翻译成中文」拆成「转录音频」「翻译成中文」两步，需要音频理解和文字处理两个技能。不需要技能（闲聊）时直接进入第 3 步；识别失败时交给执行模块判断。
 2. **工具执行**（[executor.ts](src/agent/executor.ts)）：开始时一次加载意图识别选出的技能，以及消息中的附件需要的技能（图片、音频、划词内容），把它们的使用说明和工具交给 LLM，由它自主调用工具（最多 10 轮），并客观总结执行结果；拆出的步骤也写进提示，要求每一步都完成。其他可用的技能只列出名称与简介：开始前对照每一步发现缺少技能、或者执行中发现还需要它们时（例如用户把要求写在截图里，读出图片内容后才知道要写 Word 文档），LLM 调用 `load_skills` 按需加载，之后的步骤就能使用这些技能的说明与工具。模型不一定会意识到图片中的文字是要它完成的任务，因此这一轮只用了图片理解时，还会带着读出的图片内容再识别一次意图（[router.ts](src/agent/router.ts) 的 `routeImageRequest`），需要其他技能时继续执行；只是想看懂图片，或者图中的指令明显不是写给桌宠的（如网页、聊天记录中的内容）时，到此为止。工具抛出的错误、参数校验失败都会被记录下来，而不是中断流程。这一阶段使用流式输出：模型思考、编写较长的工具参数（如一段 Office 脚本）时，界面上会显示「思考中」「已写 N 字」等进度；输出超过模型单次输出的长度上限、工具调用没写完时，会提醒模型精简（用数组加循环生成、分几次完成）后重试一次。
-3. **角色润色**（[chat.ts](src/stores/chat.ts)）：执行记录被附加到人设提示词之后，由 LLM 以角色的口吻、带情绪标签流式回复，后续照常进入语音合成与表情动作流程。
+3. **角色润色**（[chat.ts](src/stores/chat.ts)）：这一轮的参考信息——想起的记忆、技能执行结果、回复语言的要求——附在最新一条用户消息后面（不写进会话），由 LLM 以角色的口吻、带情绪标签流式回复，后续照常进入语音合成与表情动作流程。这一阶段带着会话的对话历史；会话很长、历史超过约 2.4 万字时只保留最近的部分（[compact.ts](src/agent/compact.ts) 的 `trimDialog`），更早的事情由长期记忆负责。截掉时一次截掉一大块（保留的部分在 1.2 万到 2.4 万字之间），而不是每轮往后挪一条，这样连续多轮请求的开头保持不变，服务商的提示词缓存才能命中。
 
 三个阶段使用同一个 LLM Provider。启用 Agent 后每条消息会多一次意图识别请求，可以在设置面板的 **Skills** 页关闭 Agent 或单独禁用某个技能。
+
+**提示词缓存**：服务商会缓存与之前的请求相同的开头，命中的部分便宜很多（通常是原价的 1/10～1/2），第一个字也出得更快；用量页中会显示命中缓存的 token。所以提示词都按「从不变到常变」排列：
+- 工具执行阶段的系统提示依次是固定的说明（执行要求、先计划再验证）、已加载技能的使用说明、可以加载的技能，最后才是这一次请求的信息（当前时间、轮数上限、拆出的步骤、想起的记忆），见 [prompts.ts](src/agent/prompts.ts) 的 `buildExecutorSystemPrompt`；同一次执行的几轮之间、以及连续几次用到相同技能的请求之间都能命中。
+- 角色回复的系统提示只有人设（加一段固定的说明），每轮都变的参考信息附在最新一条用户消息后面（`withTurnContext`），人设与之前的对话都能命中；对话历史太长时按块截断（见上文），也是为了让开头保持不变。
+- OpenAI、DeepSeek、通义、Gemini 等自动缓存；Anthropic 协议要在请求中标出缓存的位置，[prompt-cache.ts](src/utils/prompt-cache.ts) 自动标在系统提示与最后两条消息上。太短的内容（约 1024 tokens 以下）不会被缓存。
 
 意图已经明确时（如点击划词 / 截图工具栏上的按钮），会通过 `directCall` 跳过前两个阶段的 LLM，直接调用对应的工具，再由角色润色。
 
@@ -333,9 +338,23 @@ export const mySkill: Skill = {
 - **在工具中调用 LLM**：`getSkillContext(options)`（`execute` 的第二个参数）可以拿到当前使用的模型 `model` 与识图模型 `visionModel`，参考 [selection.ts](src/agent/skills/selection.ts)、[image.ts](src/agent/skills/image.ts)。
 - **结果卡片**：返回值中带上 `display: { title, content, format? }`，结果会以卡片形式完整展示在回复下方，角色只需简短点评，适合译文、总结这类需要原样呈现的长文本。
 - **直接调用**：`useChatStore().sendMessage(文字, { directCall: { skillId, toolName, input } })` 跳过意图识别直接执行工具，可同时用 `quote` 附带一段引用文字。
-- **请求授权**：涉及隐私或副作用的操作，在工具中调用 `getSkillContext(options).requestPermission({ kind, title, reason, target })`，对话中会弹出授权卡片，返回用户是否允许；同一 `kind` 选择「始终允许」后不再询问，传入 `allowAlways: false` 则每次都需要确认（如移动文件）。另外 `attachImages` 可以把工具产生的图片附加到用户消息上，`setStatus` 可以更新界面上的进度。参考 [screen.ts](src/agent/skills/screen.ts)、[files.ts](src/agent/skills/files.ts)。
+- **请求授权**：涉及隐私或副作用的操作，在工具中调用 `getSkillContext(options).requestPermission({ kind, title, reason, target })`，对话中会弹出授权卡片，返回用户是否允许；同一 `kind` 选择「始终允许」后不再询问，传入 `allowAlways: false` 则每次都需要确认（如移动文件）。模型在同一轮中并行调用了几个需要授权的工具时（如一次写两个文件），请求依次排队、一次显示一张卡片（卡片上注明之后还有几项），不会因为来了新的请求就把之前的当成拒绝；这一轮被打断或结束时，还在等待的请求视为拒绝。另外 `attachImages` 可以把工具产生的图片附加到用户消息上，`setStatus` 可以更新界面上的进度。参考 [screen.ts](src/agent/skills/screen.ts)、[files.ts](src/agent/skills/files.ts)。
 - **动态说明**：`instructions` 也可以是返回字符串的函数，每次激活技能时重新生成，例如「本地文件」技能会在说明中列出当前授权的文件夹。
 - **主动说话**：需要让桌宠主动开口时（如定时任务完成），调用 `useChatStore().speakProactively('事件描述')`。
+
+### 评测
+
+[evals/](evals/) 中有一套 Agent 评测：65 条典型的对话（闲聊、每个技能、多个步骤的任务、追问与「继续」、执行中向用户提问、写在图片里的要求、网页中藏着的恶意指令），用真实的模型跑一遍，检查意图识别（闲聊还是任务、预先加载了哪些技能）与工具执行（调用了哪些工具、有没有出错、用了几轮），统计准确率、token 用量（含缓存命中）与耗时。改提示词、换模型之前和之后各跑一次，就知道效果是变好还是变差了。
+
+1. 把 `evals/eval.config.example.json` 复制为 `evals/eval.config.json`（已加入 `.gitignore`，不会提交），填上要评测的模型：`protocol`（openai / anthropic / google）、`baseUrl`、`apiKey`、`model`；意图识别单独用了小模型时，同样填上 `routerModel`。
+2. 运行 `pnpm eval`。每条用例显示是否通过以及没通过的原因；最后输出汇总，并与上一次模式、模型都相同的评测对比（新通过、新失败的用例，平均 token 与用时的变化），结果保存在 `evals/results/`。可以用环境变量调整（PowerShell 中写作 `$env:EVAL_MODE='route'; pnpm eval`）：
+   - `EVAL_MODE=route`：只测意图识别，每条只调用一次模型，快而便宜，适合调整意图识别的提示词；
+   - `EVAL_FILTER=weather,office`：只跑名字或标签中带有这些词的用例；
+   - `EVAL_CONCURRENCY=4`：同时跑几条用例。
+
+工具不会真正执行：[stubs.ts](evals/stubs.ts) 返回模拟的结果，所以评测不会读写文件、运行脚本、截屏或联网，只有纯计算的日期工具照常执行。评测环境模拟一台典型的 Windows 电脑（授权了桌面、文档、下载、图片，装有 Python、Node.js 与 Office，知识库中有几份文档），技能的使用说明据此生成。完整模式跑一遍要调用模型两百次左右，会产生费用。
+
+新增用例：照着 [cases.ts](evals/cases.ts) 中的写法加一条。期望要写成「做对了就一定满足」：`skills`、`tools` 中的 `a|b` 表示其中之一即可，不要把几种合理做法中的一种写成唯一答案；需要检查参数时（如查的是不是用户所在的城市）用 `check`。
 
 ## 长期记忆
 
@@ -468,6 +487,7 @@ src/
 ├── stores/                  # Pinia 状态（chat / agent / memory / knowledge / tasks / tools / capture / reminders / speech / audio / favorites / live2d / persona / providers / scene）
 ├── utils/                   # 网络请求（桌面应用中经 Rust 端发出）、队列、图片存储（IndexedDB）、窗口截取等
 └── pages/HomePage.vue
+evals/                       # Agent 评测：用例（cases.ts）、模拟的工具结果（stubs.ts）、运行与打分（harness.ts）、汇总与对比（report.ts）
 ```
 
 ## 常用命令
@@ -484,6 +504,7 @@ src/
 | `pnpm format` | 使用 Prettier 格式化 `src/` |
 | `pnpm test:unit` | 运行 Vitest 单元测试 |
 | `pnpm test:e2e` | 运行 Playwright 端到端测试（首次需执行 `npx playwright install`） |
+| `pnpm eval` | 用真实的模型跑 Agent 评测（需要先配置 `evals/eval.config.json`，见「评测」） |
 
 ## 注意事项
 

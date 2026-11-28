@@ -1,7 +1,7 @@
 import type { ModelMessage } from 'ai'
 import type { AgentResult, Skill } from '@/agent/types'
 import { describe, expect, it } from 'vitest'
-import { buildToolLog, compactToolMessages, compactValue } from '@/agent/compact'
+import { buildToolLog, compactToolMessages, compactValue, DIALOG_BUDGET, trimDialog } from '@/agent/compact'
 import { appendToolLog, buildAgentContextPrompt } from '@/agent/prompts'
 
 const LONG = '很长的内容'.repeat(100)
@@ -85,6 +85,62 @@ describe('工具执行中精简上下文', () => {
     const compacted = compactToolMessages(messages, full - 300)
     expect(JSON.stringify(compacted[2])).toContain('已省略')
     expect(compacted[4]).toBe(messages[4])
+  })
+})
+
+describe('角色回复的对话历史', () => {
+  // 一问一答 turns 轮，每条 size 字
+  function dialog(turns: number, size = 1000): ModelMessage[] {
+    return Array.from({ length: turns }, (_, index): ModelMessage[] => [
+      { role: 'user', content: `问题 ${index}`.padEnd(size, '。') },
+      { role: 'assistant', content: `回答 ${index}`.padEnd(size, '。') },
+    ]).flat()
+  }
+  const lengthOf = (messages: ModelMessage[]) => messages.reduce((sum, message) => sum + (message.content as string).length, 0)
+  const latest: ModelMessage = { role: 'user', content: '最新的问题' }
+
+  it('没有超过预算时原样返回', () => {
+    const messages = [...dialog(5), latest]
+    expect(trimDialog(messages)).toBe(messages)
+  })
+
+  it('超过预算时只保留最近的部分：在预算的一半到整个预算之间，从用户消息开始', () => {
+    const messages = [...dialog(30), latest]
+    const kept = trimDialog(messages)
+    expect(lengthOf(kept)).toBeLessThanOrEqual(DIALOG_BUDGET)
+    expect(lengthOf(kept)).toBeGreaterThan(DIALOG_BUDGET / 2)
+    expect(kept[0]!.role).toBe('user')
+    expect(kept.at(-1)).toBe(latest)
+    expect(kept).toEqual(messages.slice(messages.length - kept.length))
+  })
+
+  it('截断处是桌宠的回复时，从下一条用户消息开始', () => {
+    // 第一条 1500 字：累计长度达到截掉的 12000 字时，正好是一条回复
+    const messages = [{ role: 'user', content: '开'.repeat(1500) } as ModelMessage, ...dialog(15), latest]
+    const kept = trimDialog(messages)
+    expect(kept[0]).toBe(messages[13])
+    expect(kept[0]!.role).toBe('user')
+  })
+
+  it('开头只在累计长度每增加预算的一半时才往后挪，连续几轮请求的开头相同（提示词缓存才能命中）', () => {
+    // 已经聊了 20 轮（4 万字），之后每轮增加 2000 字：每 6 轮开头才往后挪一次
+    let messages = dialog(20)
+    const moved: number[] = []
+    let previous: ModelMessage | undefined
+    for (let turn = 0; turn < 12; turn++) {
+      messages = [...messages, { role: 'user', content: `第 ${turn} 轮`.padEnd(1000, '问') }]
+      const kept = trimDialog(messages)
+      expect(lengthOf(kept)).toBeLessThanOrEqual(DIALOG_BUDGET)
+      if (previous && kept[0] !== previous) moved.push(turn)
+      previous = kept[0]
+      messages = [...messages, { role: 'assistant', content: `第 ${turn} 轮`.padEnd(1000, '答') }]
+    }
+    expect(moved).toEqual([4, 10])
+  })
+
+  it('最新的一条用户消息很长时至少保留它', () => {
+    const huge: ModelMessage = { role: 'user', content: '长'.repeat(30_000) }
+    expect(trimDialog([...dialog(3), huge])).toEqual([huge])
   })
 })
 

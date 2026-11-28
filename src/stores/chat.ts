@@ -10,8 +10,8 @@ import { streamText } from 'ai'
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { buildAgentContextPrompt, buildEventMessage, runAgent, runProactiveAgent } from '@/agent'
-import { buildToolLog } from '@/agent/compact'
-import { appendToolLog } from '@/agent/prompts'
+import { buildToolLog, trimDialog } from '@/agent/compact'
+import { appendToolLog, TURN_CONTEXT_NOTE, withTurnContext } from '@/agent/prompts'
 import { imageMarkers, MAX_IMAGES } from '@/agent/skills/image'
 import { attachQuote, MAX_TEXT_LENGTH } from '@/agent/skills/selection'
 import { applyAgentEvent, createTrace, finishTrace, hasExecution, startReply } from '@/agent/trace'
@@ -109,6 +109,14 @@ export type PermissionDecision = 'deny' | 'once' | 'always'
 export interface PendingPermission {
   id: string
   request: PermissionRequest
+}
+
+// 排队等待显示的授权请求：模型可能在同一轮中并行调用几个需要授权的工具（如一次写两个文件）
+interface QueuedPermission {
+  request: PermissionRequest
+  // 发起请求的这一轮回复的 AbortSignal：这一轮被打断后不再显示，直接拒绝
+  signal?: AbortSignal
+  resolve: (allowed: boolean) => void
 }
 
 // 授权请求无人回应多久后视为拒绝
@@ -231,9 +239,12 @@ export const useChatStore = defineStore('chat', () => {
   const isStreaming = ref(false)
   // Agent 当前进度的描述（如「正在使用技能：天气」），为空表示没有在使用技能
   const agentStatus = ref('')
-  // 正在等待用户回应的授权请求（如截取屏幕），界面上显示为授权卡片
+  // 正在等待用户回应的授权请求（如截取屏幕），界面上显示为授权卡片；同时有几个请求时一次显示一张
   const pendingPermission = ref<PendingPermission | null>(null)
   let settlePermission: ((decision: PermissionDecision) => void) | null = null
+  // 排在正在显示的那张卡片之后、还没有显示的授权请求
+  const permissionQueue: QueuedPermission[] = []
+  const queuedPermissionCount = ref(0)
   // 正在等待用户回答的问题，界面上显示为提问卡片
   const pendingQuestion = ref<PendingQuestion | null>(null)
   let settleQuestion: ((answer: string | null) => void) | null = null
@@ -364,28 +375,60 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  // 技能请求授权：已设为「始终允许」的直接通过，否则打开对话面板等待用户选择
-  function requestPermission(request: PermissionRequest): Promise<boolean> {
+  // 技能请求授权：已设为「始终允许」的直接通过，否则打开对话面板显示授权卡片，等待用户选择。
+  // 模型在同一轮中并行调用了几个需要授权的工具时，请求依次排队、一次显示一张，不会因为来了新的请求就把之前的当成拒绝。
+  // signal 为发起请求的这一轮回复的 AbortSignal：这一轮被打断后，还在等待的与之后才到的请求都视为拒绝
+  function requestPermission(request: PermissionRequest, signal?: AbortSignal): Promise<boolean> {
     if (agentStore.isAlwaysAllowed(request.kind)) return Promise.resolve(true)
-
-    // 同一时间只保留一个请求，之前未回应的视为拒绝
-    settlePermission?.('deny')
-    useSceneStore().interactiveAreaState.visible = true
-
+    if (signal?.aborted) return Promise.resolve(false)
     return new Promise((resolve) => {
+      permissionQueue.push({ request, signal, resolve })
+      showNextPermission()
+    })
+  }
+
+  // 没有正在显示的授权卡片时，显示排在最前面的请求；同时更新排在后面的请求数量
+  function showNextPermission() {
+    while (!pendingPermission.value && permissionQueue.length) {
+      const { request, signal, resolve } = permissionQueue.shift()!
+      // 排队期间用户对同类的请求选了「始终允许」，或者这一轮已经被打断
+      if (agentStore.isAlwaysAllowed(request.kind)) {
+        resolve(true)
+        continue
+      }
+      if (signal?.aborted) {
+        resolve(false)
+        continue
+      }
+
+      useSceneStore().interactiveAreaState.visible = true
+      // 显示出来才开始计时，排在后面的请求不会还没轮到就超时
       const timer = setTimeout(() => settlePermission?.('deny'), PERMISSION_TIMEOUT)
+      const onAbort = () => settlePermission?.('deny')
+      signal?.addEventListener('abort', onAbort, { once: true })
       pendingPermission.value = { id: createSessionId(), request }
       settlePermission = (decision) => {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
         pendingPermission.value = null
         settlePermission = null
         if (decision === 'always') agentStore.setAlwaysAllowed(request.kind, true)
         resolve(decision !== 'deny')
+        showNextPermission()
       }
-    })
+    }
+    queuedPermissionCount.value = permissionQueue.length
   }
 
-  // 用户回应授权请求
+  // 拒绝所有还在等待的授权请求（正在显示的与排队的）：这一轮回复结束或被打断时
+  function denyPendingPermissions() {
+    const queued = permissionQueue.splice(0)
+    queuedPermissionCount.value = 0
+    for (const item of queued) item.resolve(false)
+    settlePermission?.('deny')
+  }
+
+  // 用户回应正在显示的授权请求
   function respondPermission(decision: PermissionDecision) {
     settlePermission?.(decision)
   }
@@ -462,8 +505,9 @@ export const useChatStore = defineStore('chat', () => {
 
     // 请求消息不包含下面新增的占位回复；系统提示词单独传入，以便附加技能执行结果
     const systemPrompt = session.messages.find((m) => m.role === 'system')?.content ?? personaStore.systemPrompt
-    // 角色扮演阶段的对话：桌宠之前的回复带着情绪标签，模型才会照着继续使用标签（否则对话一长，标签越用越少）
-    const dialog = toModelMessages(session.messages, { withEmotionTags: true })
+    // 角色扮演阶段的对话：桌宠之前的回复带着情绪标签，模型才会照着继续使用标签（否则对话一长，标签越用越少）。
+    // 会话很长时只带最近的部分（见 trimDialog），更早的事情由长期记忆负责
+    const dialog = trimDialog(toModelMessages(session.messages, { withEmotionTags: true }))
     // 检索记忆用的对话不带标签（标签对语义检索只是干扰）
     const plainDialog = toModelMessages(session.messages)
     // 交给 Agent 的对话不带标签，附上之前每轮的工具调用记录，追问时可以直接使用其中的路径等信息
@@ -514,7 +558,8 @@ export const useChatStore = defineStore('chat', () => {
             const current = trace()
             if (current) applyAgentEvent(current, event)
           },
-          requestPermission,
+          // 授权请求带上这一轮的 AbortSignal：被打断后还在等待的请求一律拒绝
+          requestPermission: (request) => requestPermission(request, signal),
           // 参数不明确时，在执行中途向用户提问，回答后继续
           askUser,
           setStatus: (status) => { agentStatus.value = status },
@@ -560,9 +605,12 @@ export const useChatStore = defineStore('chat', () => {
         session.messages[assistantIndex]!.memories = recalled.memories.map(({ id, category, content, core }) => ({ id, category, content, core }))
       }
 
-      // 阶段三：以角色口吻润色执行结果（或直接闲聊），系统提示词 = 人设 + 相关记忆 + 技能执行结果 + 回复语言。
-      // 回复语言放在最后、每次回复时附加（不写进会话），改了设置马上生效，也不会被之前的对话用的语言带偏
-      const system = [systemPrompt, recalled?.prompt, agentResult && buildAgentContextPrompt(agentResult), languageStore.replyLanguagePrompt]
+      // 阶段三：以角色口吻润色执行结果（或直接闲聊）。系统提示词只有人设（加一段固定的说明），每轮都相同；
+      // 这一轮的参考信息——相关记忆、技能执行结果、回复语言——附在最新一条用户消息后面（不写进会话）。
+      // 这样人设与之前的对话每轮都和上次的请求相同，服务商的提示词缓存才能命中（见 withTurnContext）。
+      // 回复语言放在最后，改了设置马上生效，也不会被之前的对话用的语言带偏
+      const system = [systemPrompt, TURN_CONTEXT_NOTE].join('\n\n')
+      const turnContext = [recalled?.prompt, agentResult && buildAgentContextPrompt(agentResult), languageStore.replyLanguagePrompt]
         .filter(Boolean)
         .join('\n\n')
       const currentTrace = trace()
@@ -570,7 +618,7 @@ export const useChatStore = defineStore('chat', () => {
       const result = streamText({
         model,
         system,
-        messages: dialog,
+        messages: withTurnContext(dialog, turnContext),
         abortSignal: signal,
       })
 
@@ -635,7 +683,7 @@ export const useChatStore = defineStore('chat', () => {
     }
     finally {
       if (replyController === controller) replyController = null
-      settlePermission?.('deny')
+      denyPendingPermissions()
       settleQuestion?.(null)
       agentStatus.value = ''
       isStreaming.value = false
@@ -654,8 +702,8 @@ export const useChatStore = defineStore('chat', () => {
       isStreaming.value = false
       agentStatus.value = ''
     }
-    // 正在等待授权或回答时，视为拒绝、跳过
-    settlePermission?.('deny')
+    // 正在等待授权（包括排队的）或回答时，视为拒绝、跳过
+    denyPendingPermissions()
     settleQuestion?.(null)
     onInterruptHooks.value.forEach(hook => hook())
   }
@@ -751,6 +799,7 @@ export const useChatStore = defineStore('chat', () => {
     isStreaming,
     agentStatus,
     pendingPermission,
+    queuedPermissionCount,
     pendingQuestion,
     lastUserMessageAt,
 

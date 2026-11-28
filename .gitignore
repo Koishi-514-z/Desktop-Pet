@@ -42,3 +42,7 @@ test-results/
 playwright-report/
 # Local secrets written by `elevenlabs onboard`
 /.env
+
+# Agent 评测：配置中有 API Key，结果只用于本地对比
+/evals/eval.config.json
+/evals/results/

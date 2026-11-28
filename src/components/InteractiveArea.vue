@@ -689,6 +689,9 @@ onMounted(() => {
                     <p v-if="chatStore.pendingPermission.request.notice" class="permission-notice">
                       {{ chatStore.pendingPermission.request.notice }}
                     </p>
+                    <p v-if="chatStore.queuedPermissionCount" class="permission-notice permission-queue">
+                      之后还有 {{ chatStore.queuedPermissionCount }} 项操作等待确认
+                    </p>
                     <div class="permission-actions">
                       <button class="permission-button" @click="chatStore.respondPermission('deny')">拒绝</button>
                       <button

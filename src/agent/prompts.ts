@@ -127,17 +127,15 @@ function missingInfoRule(canAskUser: boolean): string {
 - 需要用户同意的操作（如移动、修改文件，运行脚本）工具会自己请求授权，不要再用 ${ASK_USER_TOOL} 询问能不能做。`
 }
 
-/** 先计划，做完再验证。complex 时要求一定先制定计划 */
-function planAndVerifySection(complex: boolean): string {
-  return `# 先计划，做完再验证
-${complex ? `- 意图识别判断这是一个需要较多步骤的复杂任务：开始前一定要先调用 ${PLAN_TOOL} 制定计划。\n` : ''}- 需要多个步骤才能完成的任务，开始前先调用 ${PLAN_TOOL} 列出 3～5 步的计划，最后一步一般是检查结果。之后每完成一步，就调用 ${PLAN_TOOL} 提交最新的完整计划：完成的步骤标为 done，正在做的标为 in_progress，不再需要的标为 skipped；计划有变时也提交调整后的计划。
+/** 先计划，做完再验证（意图识别判断为复杂任务时一定要先制定计划，写在 requestSection 中） */
+const PLAN_AND_VERIFY = `# 先计划，做完再验证
+- 需要多个步骤才能完成的任务，开始前先调用 ${PLAN_TOOL} 列出 3～5 步的计划，最后一步一般是检查结果。之后每完成一步，就调用 ${PLAN_TOOL} 提交最新的完整计划：完成的步骤标为 done，正在做的标为 in_progress，不再需要的标为 skipped；计划有变时也提交调整后的计划。
 - 制定、更新计划可以和其他工具（如 load_skills、下一步要用的工具）放在同一轮中调用，不要为它单独占用一轮。一两次工具调用就能完成的简单任务不需要计划。
 - 继续之前没有完成的任务时（如用户说「继续」），参考工具调用记录中的执行计划，先用 ${PLAN_TOOL} 恢复计划，再从没有完成的步骤接着做。
 - 做完后先验证再总结：
   - 写入或修改文件后，用 read_file 读回来，检查内容是否符合要求；Office 文档运行后会自动读回改动的文件，检查结果中读回的内容即可。
   - 运行脚本或代码后，检查退出码与输出：退出码不为 0、超时（timedOut）、被停止（cancelled），或者输出中有报错，都说明没有成功。
   - 发现问题时修正后再检查一次；确认结果没问题再总结，无法确认时如实说明。`
-}
 
 /** 执行模块判断完成请求不需要任何技能时的回复 */
 export const NO_SKILL_NEEDED = '不需要技能'
@@ -155,9 +153,45 @@ const LOAD_MORE_GUIDE = `上面的技能是根据请求预先加载的，下面�
 - 开始前先对照请求的每一步检查：每一步都要有对应的技能。缺少的技能在第一轮就用 load_skills 一次全部加载（可以和第一步要用的工具放在同一轮调用），不要等前面的步骤做完才发现。
 - 执行过程中发现还需要其他能力时也一样——例如用户把要求写在图片里，读出图片内容后才知道要做什么；或者转录稿、文件、网页中的内容需要进一步处理（翻译、总结、写进文档等）——先加载对应的技能，再用它的工具完成，不要直接说做不到：`
 
+/** 工具执行阶段的身份与输出要求 */
+const EXECUTOR_INTRO = '你是桌宠的「工具执行模块」，负责调用工具完成用户的请求。你的输出不会直接展示给用户，而是交给负责角色扮演的模块整理后再回复，所以请保持客观、简洁，不需要寒暄或扮演角色。'
+
+/** 执行要求。canAskUser 在同一类请求中不变：回应用户的消息时都可以提问，主动交互时都不能 */
+function executionRules(canAskUser: boolean): string {
+  return `# 执行要求
+- 根据用户的最新消息（结合对话上下文）调用合适的工具，必要时可以多次调用或调用多个工具。
+- 请求包含多个步骤时（如「…并…」「先…再…」「…然后…」），每一步都要完成，不要只做第一步：前一步得到的结果（如转录稿、读出的文字、查到的信息）作为下一步工具的输入。有对应工具的步骤用工具完成（结果会以卡片展示给用户），不要跳过工具凭记忆处理。
+- 对话历史中附加的「工具调用记录」是之前几轮实际调用过的工具与结果（已精简）。追问时可以直接使用其中的路径、链接、id 等信息，不必重新查找；需要完整内容时再调用工具读取。
+- 上下文太长时，较早的工具结果会被精简（长内容会被省略）。读到对完成任务有用的信息时，先用一两句话记下要点再继续调用工具，最后根据这些要点总结。
+${missingInfoRule(canAskUser)}
+- 工具调用失败时，可以修正参数后重试一次；仍然失败就如实说明。
+- 工具的参数（如代码、文件内容）不要写得过长：重复的结构用数组加循环生成，不写多余的注释；内容很多时分几次调用完成。
+- 不要编造工具没有返回的数据。
+- 完成后用几句话总结：做了什么、得到了什么结果（包括检查的结论）、是否有失败及原因、还需要用户补充什么。`
+}
+
+/** 这一次请求的信息：当前时间、轮数上限、是否复杂、拆出的步骤与背景信息（如想起的记忆）。每次请求都不同，放在系统提示的最后 */
+function requestSection(options: { now: Date, maxSteps?: number, complex: boolean, steps: string[], background: string }): string {
+  const { now, maxSteps, complex, steps, background } = options
+  const notes = [
+    `- 当前时间：${formatDateTime(now)}，时区 ${describeTimezone(now)}`,
+    ...(maxSteps ? [`- 这次最多可以进行 ${maxSteps} 轮工具调用（同一轮中可以同时调用多个互不依赖的工具），请合理安排，优先获取最关键的信息。`] : []),
+    ...(complex ? [`- 意图识别判断这是一个需要较多步骤的复杂任务：开始前一定要先调用 ${PLAN_TOOL} 制定计划。`] : []),
+  ]
+  const sections = [`# 这一次的请求\n${notes.join('\n')}`]
+  if (steps.length > 1) {
+    sections.push(`# 请求的步骤（意图识别拆出的，供参考）\n${steps.map((step, index) => `${index + 1}. ${step}`).join('\n')}\n每一步都要完成；前一步的结果作为后一步的输入。`)
+  }
+  if (background.trim()) sections.push(background.trim())
+  return sections.join('\n\n')
+}
+
 /**
  * 工具执行阶段的系统提示。skills 为已加载的技能（附上使用说明），可以为空：
- * 意图识别只区分闲聊与任务，需要哪些技能由执行模块根据技能目录自己加载
+ * 意图识别只区分闲聊与任务，需要哪些技能由执行模块根据技能目录自己加载。
+ *
+ * 从不变到常变依次排列：固定的说明 → 技能的使用说明 → 这一次请求的信息（时间、步骤、背景）。
+ * 服务商会缓存与之前的请求相同的开头（提示词缓存），不变的部分放在前面，多次请求之间才能命中
  */
 export function buildExecutorSystemPrompt(skills: Skill[], options: ExecutorPromptOptions = {}): string {
   const { now = new Date(), steps = [], background = '', others = [], maxSteps, complex = false, canAskUser = false, messages = [] } = options
@@ -169,42 +203,16 @@ export function buildExecutorSystemPrompt(skills: Skill[], options: ExecutorProm
         })
         .join('\n\n')
     : '（还没有加载任何技能）'
-  const otherSection = others.length
-    ? `
-# 可以加载的技能
-${skills.length ? LOAD_MORE_GUIDE : LOAD_FIRST_GUIDE}
-${skillCatalog(others)}
-`
-    : ''
-  const stepsSection = steps.length > 1
-    ? `
-# 请求的步骤（意图识别拆出的，供参考）
-${steps.map((step, index) => `${index + 1}. ${step}`).join('\n')}
-每一步都要完成；前一步的结果作为后一步的输入。
-`
-    : ''
+  const otherSection = others.length ? `# 可以加载的技能\n${skills.length ? LOAD_MORE_GUIDE : LOAD_FIRST_GUIDE}\n${skillCatalog(others)}` : ''
 
-  return `你是桌宠的「工具执行模块」，负责调用工具完成用户的请求。你的输出不会直接展示给用户，而是交给负责角色扮演的模块整理后再回复，所以请保持客观、简洁，不需要寒暄或扮演角色。
-
-# 当前时间
-${formatDateTime(now)}，时区 ${describeTimezone(now)}
-
-# 已加载的技能
-${skillSections}
-${otherSection}${stepsSection}${background.trim() ? `\n${background.trim()}\n` : ''}
-${planAndVerifySection(complex)}
-
-# 执行要求
-- 根据用户的最新消息（结合对话上下文）调用合适的工具，必要时可以多次调用或调用多个工具。
-- 请求包含多个步骤时（如「…并…」「先…再…」「…然后…」），每一步都要完成，不要只做第一步：前一步得到的结果（如转录稿、读出的文字、查到的信息）作为下一步工具的输入。有对应工具的步骤用工具完成（结果会以卡片展示给用户），不要跳过工具凭记忆处理。${maxSteps ? `
-- 这次最多可以进行 ${maxSteps} 轮工具调用（同一轮中可以同时调用多个互不依赖的工具），请合理安排，优先获取最关键的信息。` : ''}
-- 对话历史中附加的「工具调用记录」是之前几轮实际调用过的工具与结果（已精简）。追问时可以直接使用其中的路径、链接、id 等信息，不必重新查找；需要完整内容时再调用工具读取。
-- 上下文太长时，较早的工具结果会被精简（长内容会被省略）。读到对完成任务有用的信息时，先用一两句话记下要点再继续调用工具，最后根据这些要点总结。
-${missingInfoRule(canAskUser)}
-- 工具调用失败时，可以修正参数后重试一次；仍然失败就如实说明。
-- 工具的参数（如代码、文件内容）不要写得过长：重复的结构用数组加循环生成，不写多余的注释；内容很多时分几次调用完成。
-- 不要编造工具没有返回的数据。
-- 完成后用几句话总结：做了什么、得到了什么结果（包括检查的结论）、是否有失败及原因、还需要用户补充什么。`
+  return [
+    EXECUTOR_INTRO,
+    executionRules(canAskUser),
+    PLAN_AND_VERIFY,
+    `# 已加载的技能\n${skillSections}`,
+    otherSection,
+    requestSection({ now, maxSteps, complex, steps, background }),
+  ].filter(Boolean).join('\n\n')
 }
 
 /**
@@ -312,6 +320,35 @@ ${note}${result.summary.trim()}`)
   sections.push(`## 回复要求\n${requirements.join('\n')}`)
 
   return sections.join('\n\n')
+}
+
+// ===== 角色回复：这一轮的参考信息 =====
+
+/** 附在最新一条用户消息后面的参考信息的开头 */
+export const TURN_CONTEXT_HEADER = '【系统为这一轮回复附加的参考信息，不是用户说的话】'
+
+/** 角色回复的系统提示中固定的一段说明，解释用户消息后面附加的参考信息 */
+export const TURN_CONTEXT_NOTE = `# 参考信息
+用户的最新消息后面可能附有「${TURN_CONTEXT_HEADER}」：那是系统为这一轮回复准备的背景（想起的关于用户的记忆、刚才执行任务的结果、回复语言的要求等），不是用户说的话。按照其中的信息与要求回复，但不要提到它的存在，也不要照着复述。`
+
+/**
+ * 把这一轮的参考信息（想起的记忆、技能执行结果、回复语言）附在最新一条用户消息后面，不改动原来的消息。
+ *
+ * 之所以不写进系统提示：系统提示在对话历史前面，每轮都变的内容一旦写进去，后面整段对话都和上次的请求不一样了，
+ * 服务商的提示词缓存就用不上。附在最新的消息后面，人设与之前的对话每轮都相同，都能命中缓存。
+ * 之后的请求中这条消息不再带着参考信息（它们只属于这一轮）
+ */
+export function withTurnContext(messages: ModelMessage[], context: string): ModelMessage[] {
+  if (!context.trim()) return messages
+  let index = messages.length - 1
+  while (index >= 0 && messages[index]!.role !== 'user') index--
+  if (index === -1) return messages
+  const message = messages[index] as Extract<ModelMessage, { role: 'user' }>
+  const block = `${TURN_CONTEXT_HEADER}\n${context.trim()}`
+  const updated: ModelMessage = typeof message.content === 'string'
+    ? { ...message, content: `${message.content}\n\n${block}` }
+    : { ...message, content: [...message.content, { type: 'text', text: `\n\n${block}` }] }
+  return [...messages.slice(0, index), updated, ...messages.slice(index + 1)]
 }
 
 /** 主动交互时附加在工具执行阶段系统提示中的说明 */

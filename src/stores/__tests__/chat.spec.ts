@@ -1,4 +1,4 @@
-import type { AgentRunOptions } from '@/agent'
+import type { AgentResult, AgentRunOptions, PermissionRequest } from '@/agent'
 import { MockLanguageModelV3 } from 'ai/test'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +7,7 @@ type StreamPart = Awaited<ReturnType<MockLanguageModelV3['doStream']>>['stream']
 
 const mocks = vi.hoisted(() => ({
   model: null as unknown,
-  runAgent: vi.fn<(options: AgentRunOptions) => Promise<null>>(),
+  runAgent: vi.fn<(options: AgentRunOptions) => Promise<AgentResult | null>>(),
 }))
 
 // 会话数据保存在内存里（不用 IndexedDB）
@@ -24,6 +24,9 @@ vi.mock('@/agent', async (importOriginal) => ({
   runAgent: mocks.runAgent,
 }))
 
+import { DIALOG_BUDGET } from '@/agent/compact'
+import { TURN_CONTEXT_HEADER } from '@/agent/prompts'
+import { useAgentStore } from '@/stores/agent'
 import { useChatStore } from '@/stores/chat'
 import { useLanguageStore } from '@/stores/language'
 import { useMemoryStore } from '@/stores/memory'
@@ -152,23 +155,61 @@ describe('打断对话', () => {
   })
 })
 
+// 发给模型的一条消息的文字
+type PromptMessage = MockLanguageModelV3['doStreamCalls'][number]['prompt'][number]
+const promptText = (message: PromptMessage | undefined) =>
+  typeof message?.content === 'string'
+    ? message.content
+    : message?.content.map((part) => ('text' in part ? part.text : '')).join('') ?? ''
+const systemOf = (model: MockLanguageModelV3, index: number) => model.doStreamCalls[index]!.prompt.find((message) => message.role === 'system')?.content ?? ''
+
 describe('回复语言', () => {
-  it('设置了显示语言时，回复的系统提示词末尾要求用这种语言回复；用户的消息原样发送', async () => {
+  it('设置了显示语言时，回复语言的要求附在最新一条用户消息后面，改回不指定后马上生效；会话中保存用户的原话', async () => {
     const model = streamingModel([{ deltas: ['こんにちは！'] }, { deltas: ['你好！'] }])
     mocks.model = model
     const chat = useChatStore()
     const language = useLanguageStore()
-    const systemOf = (index: number) => model.doStreamCalls[index]!.prompt.find((message) => message.role === 'system')?.content ?? ''
 
     language.displayLanguage = 'ja'
     await expect(chat.sendMessage('你好')).resolves.toBe('こんにちは！')
-    expect(systemOf(0).endsWith(buildReplyLanguagePrompt('ja'))).toBe(true)
-    expect(model.doStreamCalls[0]!.prompt.at(-1)).toMatchObject({ role: 'user', content: [{ type: 'text', text: '你好' }] })
+    expect(promptText(model.doStreamCalls[0]!.prompt.at(-1))).toBe(`你好\n\n${TURN_CONTEXT_HEADER}\n${buildReplyLanguagePrompt('ja')}`)
+    expect(chat.currentSession!.messages.find((message) => message.role === 'user')!.content).toBe('你好')
 
-    // 改回不指定后马上生效
     language.displayLanguage = ''
     await chat.sendMessage('再说一次')
-    expect(systemOf(1)).not.toContain('回复语言')
+    expect(promptText(model.doStreamCalls[1]!.prompt.at(-1))).toBe('再说一次')
+  })
+})
+
+describe('提示词缓存', () => {
+  it('系统提示词每轮都相同；想起的记忆与技能执行结果附在最新一条用户消息后面，之后的请求中不再带着', async () => {
+    const model = streamingModel([{ deltas: ['明天要下雨哦'] }, { deltas: ['不客气～'] }])
+    mocks.model = model
+    const chat = useChatStore()
+    vi.spyOn(useMemoryStore(), 'recall')
+      .mockResolvedValueOnce({ memories: [{ id: 1, category: 'profile', content: '用户住在杭州', core: false }], prompt: '# 关于用户的记忆\n- 用户住在杭州', facts: '', semantic: true } as never)
+      .mockResolvedValueOnce(null)
+    mocks.runAgent
+      .mockResolvedValueOnce({ skills: [], toolCalls: [{ toolName: 'get_weather', input: { city: '杭州' }, output: { weather: '小雨' } }], displays: [], summary: '杭州明天小雨。' })
+      .mockResolvedValueOnce(null)
+
+    await chat.sendMessage('明天天气怎么样')
+    await chat.sendMessage('谢谢')
+    const [first, second] = model.doStreamCalls.map((call) => call.prompt)
+
+    expect(systemOf(model, 1)).toBe(systemOf(model, 0))
+    expect(systemOf(model, 0)).not.toContain('用户住在杭州')
+    const latest = promptText(first!.at(-1))
+    expect(latest.startsWith(`明天天气怎么样\n\n${TURN_CONTEXT_HEADER}\n# 关于用户的记忆\n- 用户住在杭州`)).toBe(true)
+    expect(latest).toContain('# 本轮技能执行结果')
+    expect(latest).toContain('杭州明天小雨。')
+    // 第二轮：第一轮的消息不再带着参考信息，和之前的请求开头相同
+    expect(second!.map((message) => [message.role, promptText(message)])).toEqual([
+      ['system', systemOf(model, 0)],
+      ['user', '明天天气怎么样'],
+      ['assistant', '明天要下雨哦'],
+      ['user', '谢谢'],
+    ])
   })
 })
 
@@ -244,5 +285,135 @@ describe('文档附件', () => {
 
     const sent = mocks.runAgent.mock.calls[0]![0].messages.at(-1)!
     expect(sent.content).toBe('（发送了 1 个文件）\n\n【附文件：doc_1｜合同.docx｜2.0 KB】')
+  })
+})
+
+describe('授权请求', () => {
+  const request = (title: string, kind = 'files-write'): PermissionRequest => ({ kind, title, reason: '测试' })
+
+  it('同一轮中同时请求授权时依次显示，之前的请求不会因为来了新的请求就被当成拒绝', async () => {
+    mocks.model = streamingModel([{ deltas: ['写好了'] }])
+    let decisions: boolean[] = []
+    mocks.runAgent.mockImplementation(async ({ requestPermission }) => {
+      // 模型在同一轮中并行调用了两个需要授权的工具
+      decisions = await Promise.all([requestPermission!(request('新建文件「a.txt」')), requestPermission!(request('新建文件「b.txt」'))])
+      return null
+    })
+    const chat = useChatStore()
+
+    const reply = chat.sendMessage('写两个文件')
+    await vi.waitFor(() => expect(chat.pendingPermission?.request.title).toBe('新建文件「a.txt」'))
+    expect(chat.queuedPermissionCount).toBe(1)
+
+    chat.respondPermission('once')
+    expect(chat.pendingPermission?.request.title).toBe('新建文件「b.txt」')
+    expect(chat.queuedPermissionCount).toBe(0)
+    chat.respondPermission('deny')
+
+    await expect(reply).resolves.toBe('写好了')
+    expect(decisions).toEqual([true, false])
+    expect(chat.pendingPermission).toBeNull()
+  })
+
+  it('选了「始终允许」后，排在后面的同类请求直接通过', async () => {
+    mocks.model = streamingModel([{ deltas: ['好了'] }])
+    let decisions: boolean[] = []
+    mocks.runAgent.mockImplementation(async ({ requestPermission }) => {
+      decisions = await Promise.all([
+        requestPermission!(request('查看当前窗口', 'screen-capture')),
+        requestPermission!(request('再看一次窗口', 'screen-capture')),
+        requestPermission!(request('新建文件「a.txt」')),
+      ])
+      return null
+    })
+    const chat = useChatStore()
+
+    const reply = chat.sendMessage('看看屏幕，再记下来')
+    await vi.waitFor(() => expect(chat.pendingPermission?.request.title).toBe('查看当前窗口'))
+    expect(chat.queuedPermissionCount).toBe(2)
+    chat.respondPermission('always')
+    // 同类的第二个请求不再显示，直接轮到写文件
+    expect(chat.pendingPermission?.request.title).toBe('新建文件「a.txt」')
+    chat.respondPermission('once')
+
+    await reply
+    expect(decisions).toEqual([true, true, true])
+    expect(useAgentStore().isAlwaysAllowed('screen-capture')).toBe(true)
+  })
+
+  it('打断时拒绝正在显示与排队的请求，这一轮之后才到的请求也直接拒绝', async () => {
+    mocks.model = streamingModel([])
+    let options: AgentRunOptions | undefined
+    let decisions: boolean[] = []
+    mocks.runAgent.mockImplementation(async (runOptions) => {
+      options = runOptions
+      decisions = await Promise.all([runOptions.requestPermission!(request('新建文件「a.txt」')), runOptions.requestPermission!(request('新建文件「b.txt」'))])
+      return null
+    })
+    const chat = useChatStore()
+
+    const reply = chat.sendMessage('写两个文件')
+    await vi.waitFor(() => expect(chat.pendingPermission).not.toBeNull())
+    chat.interrupt()
+    await expect(reply).resolves.toBe('')
+    expect(decisions).toEqual([false, false])
+    expect(chat.pendingPermission).toBeNull()
+    expect(chat.queuedPermissionCount).toBe(0)
+
+    // 不能中途取消的工具在打断之后才请求授权：不再显示卡片
+    await expect(options!.requestPermission!(request('新建文件「c.txt」'))).resolves.toBe(false)
+    expect(chat.pendingPermission).toBeNull()
+  })
+
+  it('这一轮结束时还在等待的请求视为拒绝', async () => {
+    mocks.model = streamingModel([{ deltas: ['好的'] }])
+    let pending: Promise<boolean> | undefined
+    mocks.runAgent.mockImplementation(async ({ requestPermission }) => {
+      pending = requestPermission!(request('新建文件「a.txt」'))
+      return null
+    })
+    const chat = useChatStore()
+
+    await chat.sendMessage('写个文件')
+    await expect(pending).resolves.toBe(false)
+    expect(chat.pendingPermission).toBeNull()
+  })
+})
+
+describe('对话历史', () => {
+  type Prompt = MockLanguageModelV3['doStreamCalls'][number]['prompt']
+  const textOf = (message: Prompt[number]) =>
+    typeof message.content === 'string'
+      ? message.content
+      : message.content.map((part) => ('text' in part ? part.text : '')).join('')
+  const historyOf = (prompt: Prompt) => prompt.filter((message) => message.role !== 'system')
+
+  it('会话很长时，角色回复只带最近的对话，连续几轮的开头相同；交给 Agent 的对话不受影响', async () => {
+    const model = streamingModel([{ deltas: ['好的'] }, { deltas: ['嗯嗯'] }])
+    mocks.model = model
+    const chat = useChatStore()
+    vi.spyOn(useMemoryStore(), 'recall').mockResolvedValue(null)
+    chat.createNewSession()
+    // 之前已经聊了 30 轮，每条 1000 字
+    for (let index = 0; index < 30; index++) {
+      chat.currentSession!.messages.push(
+        { role: 'user', content: `问题 ${index}`.padEnd(1000, '。') },
+        { role: 'assistant', content: `回答 ${index}`.padEnd(1000, '。') },
+      )
+    }
+
+    await chat.sendMessage('最新的问题')
+    const history = historyOf(model.doStreamCalls[0]!.prompt)
+    expect(history.reduce((sum, message) => sum + textOf(message).length, 0)).toBeLessThanOrEqual(DIALOG_BUDGET)
+    expect(history[0]!.role).toBe('user')
+    expect(textOf(history[0]!)).toMatch(/^问题 24/)
+    expect(textOf(history.at(-1)!)).toBe('最新的问题')
+    // 意图识别与工具执行各自只看最近几条，交给它们的对话不在这里截
+    expect(mocks.runAgent.mock.calls[0]![0].messages).toHaveLength(61)
+
+    await chat.sendMessage('再问一个')
+    const next = historyOf(model.doStreamCalls[1]!.prompt)
+    expect(next[0]).toEqual(history[0])
+    expect(next.length).toBe(history.length + 2)
   })
 })

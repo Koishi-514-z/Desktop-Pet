@@ -848,6 +848,11 @@ svg {
   color: var(--text-dim);
 }
 
+/* 同一轮中还有其他操作排在后面等待确认 */
+.permission-queue {
+  color: rgb(251 191 36 / 85%);
+}
+
 .permission-actions {
   display: flex;
   gap: 8px;

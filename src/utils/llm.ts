@@ -5,16 +5,19 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createOpenAI } from '@ai-sdk/openai'
 import { wrapEmbeddingModel, wrapLanguageModel } from 'ai'
 import { httpFetch } from '@/utils/http'
+import { anthropicCacheMiddleware } from '@/utils/prompt-cache'
 import { embeddingUsageMiddleware, languageUsageMiddleware } from '@/utils/usage-tracking'
 
 type LanguageModelInstance = Parameters<typeof wrapLanguageModel>[0]['model']
 
 // 根据 provider 配置的协议类型，创建对应的 AI SDK 语言模型实例；modelId 默认为 provider 当前选中的模型。
-// 模型外面包了一层用量统计（见 utils/usage-tracking.ts），用到它的地方都会自动记录 token 用量
+// 模型外面包了一层用量统计（见 utils/usage-tracking.ts），用到它的地方都会自动记录 token 用量；
+// Anthropic 协议还要标出提示词缓存的位置才会缓存（见 utils/prompt-cache.ts），其他协议由服务商自动缓存
 export function resolveLanguageModel(provider: Provider, modelId = provider.selectedModelId): LanguageModel {
+  const usage = languageUsageMiddleware({ providerId: provider.id, providerName: provider.name, modelId })
   return wrapLanguageModel({
     model: createLanguageModel(provider, modelId),
-    middleware: languageUsageMiddleware({ providerId: provider.id, providerName: provider.name, modelId }),
+    middleware: provider.protocol === 'anthropic' ? [usage, anthropicCacheMiddleware] : usage,
   })
 }
 
