@@ -283,7 +283,7 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   // 新建一个会话并选中，返回其 id
-  function createNewSession(title?: string): string {
+  function createNewSession(title?: string): string { 
     const session = createSession(title)
     sessions.value.unshift(session)
     currentSessionId.value = session.id
