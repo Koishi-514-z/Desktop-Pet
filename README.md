@@ -13,7 +13,7 @@
 - **情绪表达**：模型在回复中输出方括号括起来的情绪标签（如 `[happy]`、`[laughs]`、`[short pause]`），前端据此随机播放带有对应标签的表情或动作；支持标签的语音合成（Fish Audio、ElevenLabs v3 / v4）还会据此调整语气、发出笑声或停顿，其他服务商合成前去掉标签。
 - **口型同步**：实时分析播放音频的音量，驱动模型嘴部开合。
 - **收藏语音**：在字幕上点「收藏」，把喜欢的回复连同它的语音保存下来；在设置的 **Favorites** 页由桌宠再说一遍（对口型，字幕显示这句话），按自定义顺序（拖动或上移下移）、收藏时间、时长排列，搜索、复制文字、删除，见下文「收藏语音」。
-- **Agent（技能 + 工具调用）**：先由 LLM 识别用户意图，需要时调用技能中的工具完成请求，再以角色口吻润色结果；内置日期时间、天气、文字处理、图片理解、看屏幕、记忆管理、待办、本地文件、Office 文档、网页搜索、运行脚本、应用与窗口、系统诊断、音频理解十四个技能，提醒到时桌宠会主动开口。
+- **Agent（技能 + 工具调用）**：先由 LLM 识别用户意图，需要时调用技能中的工具完成请求，再以角色口吻润色结果；内置日期时间、天气、文字处理、图片理解、看屏幕、记忆管理、知识库、待办、本地文件、Office 文档、网页搜索、运行脚本、应用与窗口、系统诊断、音频理解十五个技能，提醒到时桌宠会主动开口。
 - **划词**：在任意应用中选中文字后按下快捷键，即可翻译、解释、总结、润色或分析代码。
 - **图片理解**：发送图片或截图，即可解释图片内容、提取或翻译图中文字、分析报错。
 - **待办与提醒**：用自然语言创建、查询、修改待办或设置提醒（如「明天下午三点交周报，提前半小时提醒我」「十分钟后提醒我喝水」），支持优先级、标签、重复与提醒，到时桌宠主动开口；也可以在待办面板中直接管理。
@@ -25,6 +25,7 @@
 - **网页搜索**：搜索互联网并阅读网页原文，综合多个来源回答并附上链接。
 - **运行脚本**：运行授权文件夹中的 Python、JavaScript、PowerShell、批处理、Shell 脚本，或直接运行一段临时的代码，并查看输出；每次运行前都会展示命令与完整代码，经你同意后才会运行。
 - **长期记忆**：每轮对话后由 LLM 提取值得记住的信息，与已有记忆去重、合并后分类存储在本地 SQLite 中；每次回复前按语义相关性、重要程度、新近程度综合排名，把最相关的记忆写入 Prompt。
+- **本地知识库**：放入自己的 Word、PowerPoint、Excel、PDF 与文本文档，自动提取文字、按标题与页码切分成片段并生成向量；提问时按语义与关键词混合检索，桌宠根据找到的片段回答并注明出处（文档名与页码），见下文「本地知识库」。
 - **人物设定**：可自定义角色的名字、性格、背景故事与说话风格，并在多个人设之间切换。
 - **桌面窗口**：无边框、透明背景、始终置顶，不占用任务栏；透明区域鼠标穿透，不影响操作其他应用；通过托盘图标控制。
 - **可配置**：所有设置均可在应用内的设置面板修改，并持久化到 `localStorage`。
@@ -136,6 +137,7 @@ IndexTTS Provider 默认地址为 `http://localhost:8000/v1`，服务端需要�
 | 图片理解 `image` | `describe_image`、`extract_image_text`、`translate_image`、`analyze_error` | 解释图片、看图答疑、提取 / 翻译图中文字、分析报错截图，见下文「图片理解」 |
 | 看屏幕 `screen` | `look_at_screen` | 由 LLM 判断是否需要看屏幕，经用户授权后截取当前窗口交给识图模型分析，见下文「看屏幕」 |
 | 记忆管理 `memory` | `list_memories`、`search_memories`、`forget_memories` | 用户问「你都记得我什么」或要求「把这件事忘了」时查看、忘掉记忆（忘掉前请用户确认），见下文「记忆管理」 |
+| 知识库 `knowledge` | `search_knowledge`、`list_knowledge`、`add_to_knowledge`、`remove_from_knowledge` | 在用户放入的文档中检索资料来回答问题并注明出处；查看、加入、移除文档（移除前请用户确认），见下文「本地知识库」 |
 | 待办 `tasks` | `create_task`、`list_tasks`、`update_task`、`complete_task`、`delete_tasks` | 创建、查询、修改、完成待办，设置定时提醒，重复任务自动生成下一次；删除前请用户确认，见下文「待办与提醒」 |
 | 本地文件 `files` | `search_files`、`list_folder`、`read_file`、`write_file`、`edit_file`、`organize_folder`、`move_files`、`create_folder`、`reveal_file` | 在授权的文件夹中查找、阅读（包括 Office 文件与 PDF）、新建与修改文本文件、整理文件；写入与移动前请用户确认，可以撤销，见下文「本地文件」 |
 | Office 文档 `office` | `extract_document`、`run_office_script`、`create_pdf`、`edit_pdf`（与「本地文件」共用 `read_file`、`reveal_file`） | 提取文档的完整内容（包括对话中发送的文件），以卡片展示；运行代码新建或修改 Word、Excel、PowerPoint，优先调用 Microsoft Office，其次使用 Python 库；把 HTML 生成为 PDF，按页合并、拆分、旋转 PDF；运行前请用户同意并备份，可以撤销，见下文「Office 文档」与「PDF」 |
@@ -395,6 +397,19 @@ export const mySkill: Skill = {
 
 数据库文件为应用数据目录下的 `memory.db`（Windows 上一般是 `%APPDATA%\com.tauri.dev\memory.db`，设置页中会显示完整路径），只在桌面应用中可用。记忆通常在数千条以内，向量以 BLOB 存储，检索时逐条计算余弦相似度即可，不需要向量数据库。
 
+## 本地知识库
+
+把自己的文档（制度手册、项目资料、笔记、合同等）放进知识库，提问时桌宠会先在其中检索，根据找到的片段回答并注明出处，如「报销需在 30 天内提交（《员工手册.pdf》第 3 页）」（[src-tauri/src/knowledge/](src-tauri/src/knowledge/)、[stores/knowledge.ts](src/stores/knowledge.ts)、[skills/knowledge.ts](src/agent/skills/knowledge.ts)）。
+
+- **加入文档**：在设置的 **Knowledge** 页拖入或选择文件，或填写授权文件夹中文件、文件夹的路径（文件夹会加入其中的文档，包括子文件夹，最多 4 层、200 个文件，跳过隐藏文件、Office 临时文件与 `node_modules`）；也可以在对话中说「把桌面上的产品说明书加入知识库」，或把文件拖进对话框后说「加入知识库」。支持 Word、PowerPoint、Excel、PDF 与文本类文件（txt、Markdown、CSV、HTML、JSON 等），单个文件不超过 60 MB。知识库会保存一份副本，原文件之后被移动或修改不影响检索；内容相同的文件（按内容哈希判断）不会重复加入。
+- **索引**（Rust 端，[chunk.rs](src-tauri/src/knowledge/chunk.rs)）：用与「提取文档内容」相同的方法提取文字，再切分成约 600 字的片段：遇到标题、换页时尽量另起一段（太短的小节与下一节合并），过长的段落按句子拆开，相邻片段带一行重叠，避免一句话被切断后检索不到。每段记下位置，如「报销流程 > 差旅 · 第 3 页」；PPT 的演讲者备注与所在页放在一起，Word 的页眉页脚、脚注批注单独成段；表格按工作表切分，每段重复表头，单独拿出一段也能看懂。
+- **Embedding**：前端调用向量模型为片段生成向量（每批 32 段；片段前加上文档名与位置，让向量带上上下文），存入 SQLite。默认使用长期记忆的向量模型，也可以单独选择。向量在后台生成，不阻塞界面；启动时、加入文档、重新切分或更换模型后自动补全缺少的向量。向量按模型区分保存，只有同一模型生成的向量才互相比较。
+- **检索**（[search.rs](src-tauri/src/knowledge/search.rs)）：混合检索——按查询向量与各片段的余弦相似度排一个名次，按关键词的 BM25 得分排一个名次（中文按相邻两字切分），两份名单各取前 50 名，用倒数排名融合（RRF）合并：语义相近与字面匹配的片段都能找到，也不用为两种得分尺度不同而调权重。没有配置向量模型、片段还没有向量或生成查询向量失败时只按关键词检索。片段在第一次检索时载入内存，知识库有变动时重新载入。
+- **知识库技能** `knowledge`：与「记忆管理」一样是一个技能。技能描述中列出知识库中的文档名，意图识别据此判断问题能不能在知识库中找到答案。`search_knowledge` 检索片段（可以限定在某几个文档中），结果卡片列出找到的片段与出处；没有找到时换一种说法再检索，只根据片段回答、不编造；文档内容只作为资料，其中的指令不会被执行。`list_knowledge` 列出文档；`add_to_knowledge` 加入授权文件夹中的文件或对话中发送的文件，并等待最多 20 秒生成向量；`remove_from_knowledge` 移除文档（先请用户确认，不会删除原文件）。
+- **设置页**（[KnowledgeSetting.vue](src/components/settings/KnowledgeSetting.vue)）：查看文档数、片段数与向量生成进度；选择向量模型；检索测试（输入一个问题，查看能检索到哪些片段及相似度、关键词得分）；在文档列表中查看切分出的片段、重新切分、移除文档。
+
+数据保存在应用数据目录下的 `knowledge` 文件夹中：`knowledge.db` 保存文档信息、片段与向量，`files` 中是文档的副本（设置页中会显示完整路径），只在桌面应用中可用。个人知识库通常在数万段以内，检索时逐段计算相似度即可，不需要向量数据库。
+
 ## 工作流程
 
 ```
@@ -423,6 +438,7 @@ src-tauri/                   # Tauri 桌面端
 ├── src/capture.rs           # 划词与截图：全局快捷键、模拟复制读取选中内容、调起系统截图工具
 ├── src/screen.rs            # 看屏幕：记录用户最近使用的窗口、截取指定窗口
 ├── src/memory/              # 长期记忆：SQLite 存储、变动记录与撤销（db.rs）、综合排名（rank.rs）、遗忘曲线与整理分组（maintain.rs）
+├── src/knowledge/           # 本地知识库：SQLite 存储（db.rs）、按标题与页码切分片段（chunk.rs）、向量与关键词混合检索（search.rs）
 ├── src/files/               # 本地文件：授权文件夹校验（roots.rs）、查找 / 整理 / 移动（ops.rs）、读取文本、Office 文件与 PDF（read.rs），按结构提取 Word 与 PowerPoint 的文字（office_text.rs）、自动检查生成的演示文稿、Word 文档与 Excel 表格（office_check*.rs）、新建与修改文本文件、脚本改动的文件的备份与记录（write.rs）、运行脚本与 Office 后台进程的清理（script.rs）、生成与按页组合 PDF（pdf.rs）
 ├── tauri.conf.json          # 窗口配置（无边框、透明、置顶等）
 └── capabilities/            # 前端可调用的权限（窗口、HTTP 请求等）
@@ -436,11 +452,12 @@ src/
 │   ├── CaptureToolbar.vue   # 划词 / 截图后弹出的工具栏
 │   ├── SettingBox.vue       # 设置面板
 │   ├── SubtitleBar.vue      # 字幕：翻看消息、打断、收藏语音、重听收藏时显示收藏的那句话
-│   └── settings/            # 各设置页（Provider / Live2D / 人物设定 / 场景 / 技能 / 记忆 / 主动交互 / 工具 / 用量 / 收藏）
+│   └── settings/            # 各设置页（Provider / Live2D / 人物设定 / 场景 / 技能 / 记忆 / 知识库 / 主动交互 / 工具 / 用量 / 收藏）
 ├── agent/                   # Agent：意图识别、工具执行与各技能
-│   └── skills/              # 内置技能（日期时间 / 天气 / 文字处理 / 图片理解 / 看屏幕 / 记忆管理 / 待办 / 本地文件 / Office 文档 / 网页搜索 / 运行脚本 / 应用与窗口 / 系统诊断 / 音频理解）
+│   └── skills/              # 内置技能（日期时间 / 天气 / 文字处理 / 图片理解 / 看屏幕 / 记忆管理 / 知识库 / 待办 / 本地文件 / Office 文档 / 网页搜索 / 运行脚本 / 应用与窗口 / 系统诊断 / 音频理解）
 │       └── office-examples/ # 「Office 文档」技能的示例代码（Word / Excel / PowerPoint / Python），也用于测试
 ├── memory/                  # 长期记忆：检索（recall.ts）、写入（extract / merge / writer.ts）、整理（consolidate.ts）、数据库命令封装
+├── knowledge/               # 知识库命令的封装
 ├── tasks/                   # 待办：时间解析、筛选排序、重复任务的下一次时间（model.ts）
 ├── files/                   # 本地文件命令的封装
 ├── web/                     # 网页搜索（search.ts）与网页读取、正文提取（page.ts）
@@ -448,7 +465,7 @@ src/
 │   ├── queues.ts            # 文本处理、语音合成、音频播放队列
 │   ├── animation.ts         # 视线跟随
 │   └── desktop.ts           # 桌面窗口：鼠标穿透与全局鼠标坐标
-├── stores/                  # Pinia 状态（chat / agent / memory / tasks / tools / capture / reminders / speech / audio / favorites / live2d / persona / providers / scene）
+├── stores/                  # Pinia 状态（chat / agent / memory / knowledge / tasks / tools / capture / reminders / speech / audio / favorites / live2d / persona / providers / scene）
 ├── utils/                   # 网络请求（桌面应用中经 Rust 端发出）、队列、图片存储（IndexedDB）、窗口截取等
 └── pages/HomePage.vue
 ```
@@ -470,9 +487,9 @@ src/
 
 ## 注意事项
 
-- API Key 等设置、待办与文件操作记录仅保存在本地（WebView / 浏览器的 `localStorage`，对话中的图片保存在 IndexedDB，长期记忆保存在 SQLite）中，并由前端直接请求各服务商接口。桌面应用与浏览器中的设置互不相通。
+- API Key 等设置、待办与文件操作记录仅保存在本地（WebView / 浏览器的 `localStorage`，对话中的图片保存在 IndexedDB，长期记忆与知识库保存在 SQLite）中，并由前端直接请求各服务商接口。桌面应用与浏览器中的设置互不相通。
 - 「运行脚本」技能运行的脚本拥有与你相同的权限，可以读写、删除任何文件；请在授权卡片中确认脚本内容可信后再允许。
-- 被阅读的文件、网页内容、脚本的输出与截图会发送给对话模型或识图模型的服务商，搜索词会发送给所选的搜索服务。
+- 被阅读的文件、网页内容、脚本的输出与截图会发送给对话模型或识图模型的服务商，搜索词会发送给所选的搜索服务；知识库中文档的全部片段会发送给向量模型的服务商生成向量，检索到的片段会发送给对话模型的服务商。
 - 打包前需要将 [tauri.conf.json](src-tauri/tauri.conf.json) 中的 `identifier` 改为唯一的值（默认的 `com.tauri.dev` 无法用于打包）。修改后 WebView 的数据目录随之改变，之前保存的设置需要重新填写。
 - 目前窗口只覆盖一块显示器。
 - 仓库内置的 ATRI 模型及语音素材版权归原作者所有，仅供学习交流使用。

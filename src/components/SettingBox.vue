@@ -14,6 +14,7 @@ import ToolSetting from './settings/ToolSetting.vue'
 import ProactiveSetting from './settings/ProactiveSetting.vue'
 import UsageSetting from './settings/UsageSetting.vue'
 import FavoriteSetting from './settings/FavoriteSetting.vue'
+import KnowledgeSetting from './settings/KnowledgeSetting.vue'
 
 // 设置面板的分类标签
 const tabs = [
@@ -23,6 +24,7 @@ const tabs = [
   { id: 'scene', label: 'Scene' },
   { id: 'agent', label: 'Skills' },
   { id: 'memory', label: 'Memory' },
+  { id: 'knowledge', label: 'Knowledge' },
   { id: 'proactive', label: 'Proactive' },
   { id: 'tools', label: 'Tools' },
   { id: 'usage', label: 'Usage' },
@@ -137,6 +139,7 @@ onBeforeUnmount(() => {
           <SceneSetting v-else-if="activeTab === 'scene'" />
           <AgentSetting v-else-if="activeTab === 'agent'" />
           <MemorySetting v-else-if="activeTab === 'memory'" />
+          <KnowledgeSetting v-else-if="activeTab === 'knowledge'" />
           <ProactiveSetting v-else-if="activeTab === 'proactive'" />
           <ToolSetting v-else-if="activeTab === 'tools'" />
           <UsageSetting v-else-if="activeTab === 'usage'" />

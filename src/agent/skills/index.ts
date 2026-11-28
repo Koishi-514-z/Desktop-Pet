@@ -6,6 +6,7 @@ import { datetimeSkill } from '@/agent/skills/datetime'
 import { diagnosticsSkill } from '@/agent/skills/diagnostics'
 import { filesSkill } from '@/agent/skills/files'
 import { imageSkill } from '@/agent/skills/image'
+import { knowledgeSkill } from '@/agent/skills/knowledge'
 import { memorySkill } from '@/agent/skills/memory'
 import { officeSkill } from '@/agent/skills/office'
 import { scriptsSkill } from '@/agent/skills/scripts'
@@ -24,6 +25,7 @@ export const builtinSkills: readonly Skill[] = [
   imageSkill,
   screenSkill,
   memorySkill,
+  knowledgeSkill,
   tasksSkill,
   filesSkill,
   officeSkill,

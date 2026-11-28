@@ -12,6 +12,7 @@ mod apps;
 mod capture;
 mod diagnostics;
 mod files;
+mod knowledge;
 mod memory;
 mod screen;
 
@@ -157,6 +158,16 @@ pub fn run() {
       apps::apps_window_action,
       apps::apps_set_window_rects,
       diagnostics::diagnostics_snapshot,
+      knowledge::knowledge_list,
+      knowledge::knowledge_stats,
+      knowledge::knowledge_add_paths,
+      knowledge::knowledge_add_bytes,
+      knowledge::knowledge_reindex,
+      knowledge::knowledge_remove,
+      knowledge::knowledge_chunks,
+      knowledge::knowledge_pending,
+      knowledge::knowledge_set_embeddings,
+      knowledge::knowledge_search,
       memory::memory_search,
       memory::memory_similar,
       memory::memory_get,
@@ -219,6 +230,7 @@ pub fn run() {
       setup_tray(app.handle())?;
       screen::start_tracking();
       app.manage(memory::MemoryState::open(app.handle()));
+      app.manage(knowledge::KnowledgeState::open(app.handle()));
 
       // 窗口在配置中初始隐藏，定位完成后再显示，避免启动时闪烁
       if let Some(window) = app.get_webview_window(MAIN_WINDOW) {

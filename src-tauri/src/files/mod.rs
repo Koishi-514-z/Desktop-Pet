@@ -40,6 +40,10 @@ use tauri_plugin_opener::OpenerExt;
 use pdf::{OutputPlan, OutputResult, PdfOutput, PrintRequest, PrintResult};
 use ops::{FileEntry, FileMove, MoveReport, OrganizeBy, SearchRequest, SearchResult};
 use roots::Roots;
+
+// 知识库复用：从文件内容提取文字、校验授权文件夹
+pub(crate) use read::{read_bytes, TEXT_EXTENSIONS};
+pub(crate) use roots::Roots as AuthorizedRoots;
 use script::{CodeRequest, OfficeSupport, RunRequest, RunResult, Runtime, ScriptInfo};
 use write::{TargetChange, TargetInfo, TargetSnapshot, WritePreview, WriteRequest, WriteResult};
 
