@@ -2,6 +2,7 @@
 import InteractiveArea from '@/components/InteractiveArea.vue'
 import CaptureToolbar from '@/components/CaptureToolbar.vue'
 import FloatingDock from '@/components/FloatingDock.vue'
+import ScreenGuide from '@/components/ScreenGuide.vue'
 import SettingBox from '@/components/SettingBox.vue'
 import Stage from '@/components/Stage.vue'
 import SubtitleBar from '@/components/SubtitleBar.vue'
@@ -28,6 +29,8 @@ onMounted(() => {
     <!-- 右下角的悬浮按钮：打开 / 收起待办、设置、对话面板 -->
     <FloatingDock />
     <CaptureToolbar />
+    <!-- 屏幕指引：在屏幕上标出要操作的位置 -->
+    <ScreenGuide />
   </main>
 </template>
 

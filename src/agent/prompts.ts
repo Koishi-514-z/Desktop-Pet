@@ -38,6 +38,7 @@ ${skillCatalog(skills)}
 - 用户发了音频文件（消息中有【附音频】标记）时，是任务（转成文字、总结、分析声音等）。
 - 用户发了文档（消息中有【附文件】标记，如 Word、PPT、Excel、PDF）时，是任务（提取内容、总结、翻译、回答关于文档的问题等）。
 - 用户让你接着做之前没有完成的任务（如「继续」）时是任务，complex 与之前那个任务相同。
+- 最新消息后面附有「用户指定的技能」时，这些技能必须执行：是任务，skills 中一定包含它们，拆出的步骤要用到它们；完成请求还需要其他技能时也一并列出。
 - 拿不准时判断为任务：执行模块发现不需要技能时会直接跳过。
 
 ${ROUTER_OUTPUT_FORMAT}`
@@ -78,12 +79,22 @@ export function buildImageRequestBackground(imageContent: string): string {
 ${imageContent.trim()}`
 }
 
+/** 用户在输入框旁指定了技能时，附加在工具执行阶段系统提示中的说明 */
+export function buildRequestedSkillsBackground(skills: Skill[]): string {
+  const names = skills.map((skill) => `「${skill.name}」`).join('')
+  return `# 用户指定的技能
+用户在输入框旁指定了${names}，这次一定要使用：用它的工具完成请求，不要不调用工具、只凭已有的知识回答。消息只是一个主题、问题或关键词时，就针对它使用这个技能（如深度研究时把消息当作研究主题，网页搜索时当作要搜索的问题）。完成请求还需要其他技能时，其他技能也可以使用（还没有加载的用 load_skills 加载）。`
+}
+
 // 交给意图识别器的之前每条消息、与用户最新消息的长度
 const ROUTER_HISTORY_LENGTH = 600
 const ROUTER_LATEST_LENGTH = 3000
 
-/** 将对话上下文压缩成一段文本交给意图识别器，避免角色设定干扰判断 */
-export function buildRouterPrompt(messages: ModelMessage[]): string {
+/**
+ * 将对话上下文压缩成一段文本交给意图识别器，避免角色设定干扰判断。
+ * requested 为用户在输入框旁指定的技能：附在最后，说明它们必须执行（每次请求都不同，不写进系统提示）
+ */
+export function buildRouterPrompt(messages: ModelMessage[], requested: Skill[] = []): string {
   const history = messages.slice(0, -1)
   const latest = messages[messages.length - 1]
 
@@ -92,11 +103,15 @@ export function buildRouterPrompt(messages: ModelMessage[]): string {
     return `${speaker}：${truncate(messageText(message), ROUTER_HISTORY_LENGTH)}`
   })
 
+  const requestedSection = requested.length
+    ? `\n\n# 用户指定的技能\n用户在输入框旁指定了${requested.map((skill) => `「${skill.name}」（${skill.id}）`).join('')}，这些技能必须执行：这条消息是任务，skills 中一定要包含 ${requested.map((skill) => skill.id).join('、')}，拆出的步骤要用到它们；完成请求还需要其他技能时也一并列出。`
+    : ''
+
   return `# 最近的对话
 ${lines.length ? lines.join('\n') : '（无）'}
 
 # 用户的最新消息
-${latest ? truncate(messageText(latest), ROUTER_LATEST_LENGTH) : ''}`
+${latest ? truncate(messageText(latest), ROUTER_LATEST_LENGTH) : ''}${requestedSection}`
 }
 
 // ===== 阶段二：工具执行 =====

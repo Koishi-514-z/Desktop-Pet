@@ -51,8 +51,10 @@ chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "network", "disk"] }
 
 [target.'cfg(windows)'.dependencies]
-# 系统诊断：用 DXGI 获取显卡名称与显存总量（tauri、sysinfo 已经依赖 windows 0.62，这里只多打开一个特性）
-windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
+# 系统诊断：用 DXGI 获取显卡名称与显存总量（tauri、sysinfo 已经依赖 windows 0.62，这里只多打开几个特性）
+# 屏幕指引：用 UI Automation 列出窗口中的按钮、菜单项等界面元素与它们的位置（Accessibility、Com、Ole、Variant），
+# 用系统自带的文字识别找出截图中每一行文字的位置（Foundation、Graphics_Imaging、Media_Ocr、Storage_Streams）
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Foundation", "Win32_UI_Accessibility", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Foundation", "Foundation_Collections", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
 # Graphics_Gdi 与 System_SystemInformation 用于主动交互：判断前台窗口是否全屏、用户空闲了多久
 # Graphics_Dwm 用于应用与窗口管理：跳过被系统隐藏的窗口、计算窗口四周透明边框的大小
 # System_Performance、System_Power 用于系统诊断：GPU 占用与显存（性能计数器）、电池状态

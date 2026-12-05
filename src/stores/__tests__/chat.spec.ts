@@ -417,3 +417,20 @@ describe('对话历史', () => {
     expect(next.length).toBe(history.length + 2)
   })
 })
+
+describe('指定技能', () => {
+  it('发送时指定的技能记在用户消息上并交给 Agent；被禁用的技能会被忽略', async () => {
+    mocks.model = streamingModel([{ deltas: ['好的'] }, { deltas: ['嗯'] }])
+    const chat = useChatStore()
+    vi.spyOn(useMemoryStore(), 'recall').mockResolvedValue(null)
+
+    await chat.sendMessage('开源 TTS 技术路线', { requestedSkills: ['research'] })
+    expect(chat.currentSession!.messages.find((message) => message.role === 'user')).toMatchObject({ content: '开源 TTS 技术路线', requestedSkills: ['research'] })
+    expect(mocks.runAgent.mock.calls[0]![0].requestedSkills).toEqual(['research'])
+
+    useAgentStore().setSkillEnabled('web', false)
+    await chat.sendMessage('最近的新闻', { requestedSkills: ['web'] })
+    const latest = chat.currentSession!.messages.filter((message) => message.role === 'user').at(-1)!
+    expect(latest.requestedSkills).toBeUndefined()
+  })
+})

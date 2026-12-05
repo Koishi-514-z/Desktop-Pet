@@ -85,6 +85,8 @@ function toggleTool(tool: TraceTool) {
 
 // 工具名对应的技能名称
 const toolSkillNames = new Map(builtinSkills.flatMap((skill) => Object.keys(skill.tools).map((name) => [name, skill.name] as const)))
+// 技能 id → 名称（用户指定的技能记录的是 id）
+const skillName = (id: string) => builtinSkills.find((skill) => skill.id === id)?.name ?? id
 
 // 执行过程中内置的工具（不属于任何技能）
 const BUILTIN_TOOL_LABELS: Record<string, string> = {
@@ -153,6 +155,7 @@ function routeResult(node: Extract<TraceNode, { kind: 'route' }>): string {
   if (node.task === undefined) return node.skills?.length ? `选择了 ${node.skills.join('、')}` : '没有结果'
   if (!node.task) return node.stage === 'image' ? '只是想看懂图片' : '闲聊，不需要技能'
   const parts = [node.stage === 'image' ? '图片中是要完成的任务' : '需要使用技能']
+  if (node.requested?.length) parts.push(`你指定了 ${node.requested.map(skillName).join('、')}`)
   if (node.complex) parts.push(`复杂任务，最多 ${COMPLEX_MAX_STEPS} 轮`)
   if (node.preloaded?.length) parts.push(`预先加载了 ${node.preloaded.join('、')}`)
   return parts.join(' · ')

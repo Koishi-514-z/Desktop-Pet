@@ -34,6 +34,36 @@ export function useDesktopCursor() {
 // 标记为「可穿透」的元素：页面根容器与 Live2D 画布。鼠标位于这些元素上时，只有命中模型才响应
 export const PASSTHROUGH_ATTR = 'data-passthrough'
 
+/** 页面中的矩形（CSS 像素） */
+export interface PageRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+// 一定穿透的区域：屏幕指引标出的要操作的位置。桌宠（或其他界面）正好挡在上面时，点击仍然落到下方的程序上
+let passthroughRegions: PageRect[] = []
+
+export function setPassthroughRegions(regions: PageRect[]) {
+  passthroughRegions = regions
+}
+
+export function inPassthroughRegion(x: number, y: number): boolean {
+  return passthroughRegions.some((rect) => x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height)
+}
+
+/**
+ * 桌宠窗口内容区在屏幕上的位置（物理像素）与缩放比例：屏幕坐标 →（减去位置，除以缩放比例）→ 页面坐标。
+ * 不在桌面应用中时为 null
+ */
+export async function pageGeometry(): Promise<{ x: number, y: number, scale: number } | null> {
+  if (!isTauri) return null
+  const win = getCurrentWindow()
+  const [origin, scale] = await Promise.all([win.innerPosition(), win.scaleFactor()])
+  return { x: origin.x, y: origin.y, scale }
+}
+
 function isPassthroughElement(el: Element | null) {
   return !el || el === document.documentElement || el === document.body || el.hasAttribute(PASSTHROUGH_ATTR)
 }
@@ -94,7 +124,7 @@ export async function initDesktopWindow() {
       if (pointerHeld) {
         interactive = true
       }
-      else if (inside) {
+      else if (inside && !inPassthroughRegion(x, y)) {
         const el = document.elementFromPoint(x, y)
         interactive = isPassthroughElement(el) ? (modelHitTester?.(x, y) ?? false) : true
       }

@@ -211,7 +211,7 @@ transcriptionQueue.onItemTranscribed(async ({ data }) => {
 
 // 这一轮回复中已经送去合成的文字（念的语言与显示的不同时，作为翻译的前文）
 let spokenText = ''
-// 取消这一轮还没完成的翻译请求（新的一轮开始、打断、卸载时）
+// 取消这一轮还没完成的翻译与语音合成请求（新的一轮开始、打断、卸载时）
 let speechController = new AbortController()
 
 function resetSpeechTurn() {
@@ -244,14 +244,17 @@ textProcessingQueue.onEndProcessed(() => {
 
 speechGeneratingQueue.onItemReceived(async ({ data }) => {
   if (data.type !== 'speech') return data
+  // 打断后 speechController 会换成新的，这里记下这句话所属的那一轮
+  const { signal } = speechController
 
   // 语音合成服务商不理解情绪标签时先去掉标签；去掉后只剩下标点（如单独的一个 [sighs]）时没有要念的，跳过这一句
   const speakable = speechStore.toSpeakableText(data.text)
   if (!/[\p{L}\p{N}]/u.test(speakable)) throw new Error('这句话没有要念的内容')
 
   // 念的语言与显示的不同时，先翻译成要念的语言（屏幕上仍显示原文）
-  const text = await languageStore.toSpeechText(speakable, { context: data.context, abortSignal: speechController.signal })
-  const audio = await speechStore.speak(text)
+  const text = await languageStore.toSpeechText(speakable, { context: data.context, abortSignal: signal })
+  console.log('text', text)
+  const audio = await speechStore.speak(text, { abortSignal: signal })
   if (!audio) {
     throw new Error('Failed to generate speech')
   }
@@ -259,7 +262,6 @@ speechGeneratingQueue.onItemReceived(async ({ data }) => {
 })
 
 speechGeneratingQueue.onItemGenerated(async ({ data, sequence, originalData }) => {
-  console.log('speechGeneratingQueue.onItemGenerated', sequence, originalData)
   // 按顺序记下这条回复的每一句语音，在字幕上收藏时拼成一个音频文件
   if (data.type === 'audio' && originalData.type === 'speech' && originalData.owner) {
     recordReplyAudio(originalData.owner, data.audio, {

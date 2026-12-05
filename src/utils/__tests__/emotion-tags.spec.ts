@@ -20,10 +20,11 @@ describe('情绪标签', () => {
   })
 
   it('只有理解标签的语音合成服务商原样收到标签', () => {
-    expect(supportsEmotionTags({ protocol: 'fish-audio', selectedModelId: '' })).toBe(true)
     expect(supportsEmotionTags({ protocol: 'elevenlabs', selectedModelId: 'eleven_v3' })).toBe(true)
     expect(supportsEmotionTags({ protocol: 'elevenlabs', selectedModelId: 'eleven_v4_turbo' })).toBe(true)
     expect(supportsEmotionTags({ protocol: 'elevenlabs', selectedModelId: 'eleven_multilingual_v2' })).toBe(false)
+    // Fish Audio 带上标签后语气很怪，合成前去掉
+    expect(supportsEmotionTags({ protocol: 'fish-audio', selectedModelId: 's2-pro' })).toBe(false)
     expect(supportsEmotionTags({ protocol: 'minimax', selectedModelId: 'speech-2.8-hd' })).toBe(false)
     expect(supportsEmotionTags({ protocol: 'openai', selectedModelId: 'gpt-4o-mini-tts' })).toBe(false)
   })

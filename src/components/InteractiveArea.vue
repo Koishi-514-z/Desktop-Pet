@@ -5,7 +5,10 @@ import { MAX_IMAGES } from '@/agent/skills/image'
 import { hasExecution } from '@/agent/trace'
 import { isTauri } from '@/composables/desktop'
 import type { ChatMessage } from '@/stores/chat'
+import type { AttachmentKind } from '@/components/composer-skills'
 import AgentTrace from '@/components/AgentTrace.vue'
+import ComposerMenu from '@/components/ComposerMenu.vue'
+import { availableSkillShortcuts, ICONS, SKILL_SHORTCUTS } from '@/components/composer-skills'
 import LinkifiedText from '@/components/LinkifiedText.vue'
 import ResizeHandles from '@/components/ResizeHandles.vue'
 import { categoryLabel } from '@/memory/types'
@@ -43,7 +46,10 @@ const inputText = ref('')
 const errorMessage = ref('')
 const messagesContainer = ref<HTMLElement>()
 const inputRef = ref<HTMLTextAreaElement>()
-const fileInputRef = ref<HTMLInputElement>()
+// 「+」菜单中选择图片、音频、文档时打开的文件选择框
+const imageInputRef = ref<HTMLInputElement>()
+const audioInputRef = ref<HTMLInputElement>()
+const documentInputRef = ref<HTMLInputElement>()
 
 const state = computed(() => sceneStore.interactiveAreaState)
 
@@ -278,7 +284,9 @@ async function addAudios(files: File[]) {
 
 const addingDocument = ref(false)
 // 选择文件时可以选的类型
-const FILE_ACCEPT = ['image/*', 'audio/*', '.m4a', '.amr', '.opus', ...DOCUMENT_EXTENSIONS.map((extension) => `.${extension}`)].join(',')
+const IMAGE_ACCEPT = 'image/*'
+const AUDIO_ACCEPT = ['audio/*', '.m4a', '.amr', '.opus'].join(',')
+const DOCUMENT_ACCEPT = DOCUMENT_EXTENSIONS.map((extension) => `.${extension}`).join(',')
 
 async function addDocuments(files: File[]) {
   if (files.length === 0) return
@@ -360,6 +368,39 @@ async function handleScreenshot() {
   }
 }
 
+// ===== 输入框旁的「+」菜单：添加附件，或指定这条消息要用的技能 =====
+
+// 指定的技能 id：发送的这条消息一定会用它（意图识别照常进行，也可以再用其他技能），发送后自动取消
+const selectedSkill = ref<string | null>(null)
+// 可以指定的技能：只列出已启用的（关闭 Agent 时没有）
+const skillShortcuts = computed(() => availableSkillShortcuts(agentStore.activeSkills.map((skill) => skill.id)))
+// 指定的技能被禁用时视为没有指定
+const selectedShortcut = computed(() => skillShortcuts.value.find((shortcut) => shortcut.skillId === selectedSkill.value) ?? null)
+
+const canAdd = computed<Record<AttachmentKind, boolean>>(() => ({
+  image: canAddImage.value,
+  screenshot: canAddImage.value,
+  audio: captureStore.pendingAudios.length < MAX_AUDIOS && !addingAudio.value,
+  document: captureStore.pendingDocuments.length < MAX_DOCUMENTS && !addingDocument.value,
+}))
+
+function handleAttach(kind: AttachmentKind) {
+  if (kind === 'screenshot') void handleScreenshot()
+  else ({ image: imageInputRef, audio: audioInputRef, document: documentInputRef })[kind].value?.click()
+}
+
+// 再选一次同一个技能时取消
+function handleSelectSkill(skillId: string) {
+  selectedSkill.value = selectedSkill.value === skillId ? null : skillId
+  nextTick(() => inputRef.value?.focus())
+}
+
+/** 消息上显示的技能：名称与图标 */
+function requestedSkillOf(skillId: string) {
+  const shortcut = SKILL_SHORTCUTS.find((item) => item.skillId === skillId)
+  return { label: shortcut?.label ?? agentStore.getSkillById(skillId)?.name ?? skillId, icon: shortcut?.icon ?? ICONS.skill }
+}
+
 // ===== 清空会话（需要二次确认） =====
 
 const confirmingClear = ref(false)
@@ -423,13 +464,17 @@ async function send(content: string) {
   }
 
   const { quote, images, audios, documents } = captureStore.takePending()
+  const requested = selectedShortcut.value?.skillId
   inputText.value = ''
   errorMessage.value = ''
+  // 指定的技能只用于这一条消息
+  selectedSkill.value = null
   await chatStore.sendMessage(content, {
     ...(quote ? { quote } : {}),
     ...(images.length ? { images } : {}),
     ...(audios.length ? { audios } : {}),
     ...(documents.length ? { documents } : {}),
+    ...(requested ? { requestedSkills: [requested] } : {}),
   })
 }
 
@@ -478,7 +523,12 @@ const microphoneTitle = computed(() => {
 
 // 输入框下方的提示：语音输入打开时显示正在做什么
 const inputHint = computed(() => {
-  if (!microphoneStore.isListening) return petBusy.value ? '按 Esc 可以打断' : 'Enter 发送 · Shift + Enter 换行 · 可以粘贴或拖入图片、音频和文档'
+  if (!microphoneStore.isListening) {
+    if (petBusy.value) return '按 Esc 可以打断'
+    const shortcut = selectedShortcut.value
+    if (shortcut) return `这条消息会用「${shortcut.label}」完成：${shortcut.description}${shortcut.note ? `，${shortcut.note}` : ''}`
+    return 'Enter 发送 · Shift + Enter 换行 · 点 + 添加附件或指定技能'
+  }
   if (microphoneStore.userSpeaking) return '正在听你说…'
   if (transcriptionStore.isTranscribing) return '正在识别…'
   if (audioStore.isPlaying || audioStore.speechPending) return `等 ${personaName.value} 说完再听，按 Esc 可以打断`
@@ -648,6 +698,13 @@ onMounted(() => {
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></svg>
                       <span class="file-name">{{ document.name }}</span>
                       <span class="file-size">{{ formatSize(document.size) }}</span>
+                    </span>
+                  </div>
+                  <div v-if="message.requestedSkills?.length" class="message-skills">
+                    <span v-for="skillId in message.requestedSkills" :key="skillId" class="skill-chip" title="发送时指定的技能">
+                      <!-- eslint-disable-next-line vue/no-v-html -- 图标是 composer-skills.ts 中写死的常量 -->
+                      <svg viewBox="0 0 24 24" aria-hidden="true" v-html="requestedSkillOf(skillId).icon" />
+                      <span>{{ requestedSkillOf(skillId).label }}</span>
                     </span>
                   </div>
                   <AgentTrace
@@ -853,6 +910,16 @@ onMounted(() => {
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
                 </button>
               </div>
+              <div v-if="selectedShortcut" class="pending-skill">
+                <span class="skill-chip selected" :title="selectedShortcut.description">
+                  <!-- eslint-disable-next-line vue/no-v-html -- 图标是 composer-skills.ts 中写死的常量 -->
+                  <svg viewBox="0 0 24 24" aria-hidden="true" v-html="selectedShortcut.icon" />
+                  <span>{{ selectedShortcut.label }}</span>
+                  <button type="button" class="skill-chip-remove" title="不指定技能" @click="selectedSkill = null">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+                  </button>
+                </span>
+              </div>
               <div v-if="captureStore.pendingImages.length || addingImage" class="pending-images">
                 <div v-for="image in captureStore.pendingImages" :key="image.id" class="pending-image">
                   <img v-if="imageSrc(image.id)" :src="imageSrc(image.id)" alt="待发送的图片" @click="previewImageId = image.id" />
@@ -886,31 +953,15 @@ onMounted(() => {
               </div>
               <div class="composer">
                 <div class="composer-tools">
-                  <button
-                    type="button"
-                    class="tool-button"
-                    :title="canAddImage ? '添加图片、音频或文档（也可以直接粘贴或拖入）' : `一次最多发送 ${MAX_IMAGES} 张图片`"
-                    :disabled="!canAddImage"
-                    @click="fileInputRef?.click()"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <rect x="3" y="4" width="18" height="16" rx="3" />
-                      <circle cx="9" cy="10" r="2" />
-                      <path d="m21 16-5-5-9 9" />
-                    </svg>
-                  </button>
-                  <button
-                    v-if="isTauri"
-                    type="button"
-                    class="tool-button"
-                    title="截图"
-                    :disabled="!canAddImage"
-                    @click="handleScreenshot"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14" />
-                    </svg>
-                  </button>
+                  <ComposerMenu
+                    :skills="skillShortcuts"
+                    :selected="selectedShortcut?.skillId ?? null"
+                    :can-add="canAdd"
+                    :can-screenshot="isTauri"
+                    :disabled="!!chatStore.pendingQuestion"
+                    @attach="handleAttach"
+                    @select="handleSelectSkill"
+                  />
                   <button
                     type="button"
                     class="tool-button mic-button"
@@ -926,13 +977,17 @@ onMounted(() => {
                       <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
                     </svg>
                   </button>
-                  <input ref="fileInputRef" type="file" :accept="FILE_ACCEPT" multiple hidden @change="handleFileChange" />
+                  <input ref="imageInputRef" type="file" :accept="IMAGE_ACCEPT" multiple hidden @change="handleFileChange" />
+                  <input ref="audioInputRef" type="file" :accept="AUDIO_ACCEPT" multiple hidden @change="handleFileChange" />
+                  <input ref="documentInputRef" type="file" :accept="DOCUMENT_ACCEPT" multiple hidden @change="handleFileChange" />
                 </div>
                 <textarea
                   ref="inputRef"
                   v-model="inputText"
                   class="input"
-                  :placeholder="!chatStore.pendingQuestion ? `说点什么…` : questionHasInput ? `回答 ${personaName} 的问题…` : '请在上方选择一个回答'"
+                  :placeholder="chatStore.pendingQuestion
+                    ? questionHasInput ? `回答 ${personaName} 的问题…` : '请在上方选择一个回答'
+                    : selectedShortcut?.placeholder ?? '说点什么…'"
                   rows="1"
                   @keydown="handleKeydown"
                   @paste="handlePaste"

@@ -6,9 +6,11 @@ import { experimental_generateSpeech as generateSpeech } from 'ai'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { useProvidersStore } from '@/stores/providers'
+import { createCosyVoiceSpeechModel } from '@/utils/cosyvoice'
 import { createDashScopeSpeechModel } from '@/utils/dashscope'
 import { stripEmotionTags, supportsEmotionTags } from '@/utils/emotion-tags'
 import { createFishAudioSpeechModel } from '@/utils/fish-audio'
+import { createGptSovitsSpeechModel } from '@/utils/gpt-sovits'
 import { addHook } from '@/utils/hooks'
 import { recordUsage } from '@/stores/usage'
 import { createMiniMaxSpeechModel } from '@/utils/minimax'
@@ -26,6 +28,9 @@ function resolveSpeechModel(provider: Provider) {
     case 'index-tts':
       // server 提供 OpenAI 兼容的 /audio/speech 接口；本地服务可不设 apiKey
       return createOpenAI({ apiKey, baseURL: baseUrl, name: 'index-tts' }).speech(modelId || 'index-tts')
+    case 'gpt-sovits':
+      // 同样没有开启跨域、只能逐句合成，另外换音色时服务端要重新加载权重
+      return createGptSovitsSpeechModel(provider)
     case 'dashscope':
       // 千问的语音合成与 OpenAI 不兼容，使用百炼原生接口
       return createDashScopeSpeechModel(provider)
@@ -56,8 +61,9 @@ export const useSpeechStore = defineStore('speech', () => {
     return provider && supportsEmotionTags(provider) ? text : stripEmotionTags(text)
   }
 
-  // 将文本转换为语音，完成后返回生成的音频文件，并通过 hooks 回调通知调用方
-  async function speak(text: string) {
+  // 将文本转换为语音，完成后返回生成的音频文件，并通过 hooks 回调通知调用方。
+  // abortSignal 用于取消（如打断时不再需要这句话），取消不算出错
+  async function speak(text: string, options: { abortSignal?: AbortSignal } = {}) {
     const provider = providersStore.getCurrentTTSProvider()
     if (!provider) {
       onErrorHooks.value.forEach(hook => hook(new Error('未配置可用的 TTS Provider')))
@@ -72,6 +78,7 @@ export const useSpeechStore = defineStore('speech', () => {
         model,
         text: input,
         voice: provider.selectedVoiceId || undefined,
+        abortSignal: options.abortSignal,
         // index-tts 本地服务只输出 wav
         ...(provider.protocol === 'index-tts' ? { outputFormat: 'wav' } : {}),
       })
@@ -85,6 +92,7 @@ export const useSpeechStore = defineStore('speech', () => {
       return audio
     }
     catch (error) {
+      if (options.abortSignal?.aborted) return
       onErrorHooks.value.forEach(hook => hook(error))
     }
     finally {

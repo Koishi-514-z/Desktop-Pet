@@ -47,6 +47,8 @@ export interface TraceRoute {
   preloaded?: string[]
   /** 意图识别把请求拆成的步骤（多于一步时） */
   steps?: string[]
+  /** 用户在输入框旁指定的技能 id（意图识别选出的技能中一定包含它们） */
+  requested?: string[]
   /** 旧版本的记录：意图识别选中的技能名称 */
   skills?: string[]
 }
@@ -158,6 +160,7 @@ export function applyAgentEvent(trace: AgentTrace, event: AgentEvent, now = Date
       route.task = event.decision.task
       route.reason = event.decision.reason
       if (event.decision.complex) route.complex = true
+      if (event.decision.requested?.length) route.requested = event.decision.requested
       if (event.decision.task && event.decision.steps && event.decision.steps.length > 1) route.steps = event.decision.steps
       break
     }

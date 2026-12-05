@@ -51,6 +51,16 @@ const DEFAULT_STUBS: Record<string, (input: Input) => StubOutput> = {
   // ===== 看屏幕 =====
   look_at_screen: () => ({ window: 'Windows PowerShell', answer: '窗口中是 Python 的报错：ModuleNotFoundError: No module named \'requests\'，运行 main.py 第 3 行 import requests 时出错，说明没有安装 requests 库。' }),
 
+  // ===== 屏幕指引 =====
+  guide_on_screen: () => ({
+    allowed: true,
+    window: '设置',
+    shown: 1,
+    steps: [{ number: 1, instruction: '点击左侧的「应用」', action: '单击', position: '已在屏幕上标出', locatedBy: '界面元素' }],
+    display: { title: '屏幕指引', content: '1. 点击左侧的「应用」　已在屏幕上标出' },
+  }),
+  clear_screen_guide: () => ({ cleared: true }),
+
   // ===== 记忆 =====
   list_memories: () => ({
     memories: [
@@ -147,6 +157,16 @@ const DEFAULT_STUBS: Record<string, (input: Input) => StubOutput> = {
     ],
   }),
   read_webpage: (input) => ({ url: text(input.url), title: '示例文章', content: '本文介绍了三项更新：一是性能提升了 30%；二是新增了深色模式；三是修复了导出时中文乱码的问题。作者认为这些改动会让日常使用更顺手。' }),
+
+  // ===== 深度研究 =====
+  deep_research: (input) => ({
+    reportId: 'rpt_eval',
+    title: `${text(input.topic, '主题')}：调研报告`,
+    summary: '- 主流方案分为自回归与非自回归两条路线[S1][S3]。\n- 零样本克隆通常只需要 10～30 秒的参考音频[S2][S5]。',
+    reliability: { findings: { verified: 9, single: 3, conflict: 1 }, searches: 8, pagesRead: 14, sites: 11, verifiedQuotes: true },
+    display: { title: '研究报告', content: '# 调研报告\n## 摘要\n……' },
+  }),
+  save_research_report: (input) => ({ written: true, path: text(input.path) }),
 
   // ===== 应用与窗口 =====
   list_windows: () => ({

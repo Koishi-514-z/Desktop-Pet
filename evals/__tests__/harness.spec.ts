@@ -168,6 +168,19 @@ describe('跑一条用例', () => {
     expect(result.usage.calls).toBe(1)
   })
 
+  it('指定了技能时与应用中一样：照常意图识别，结果中一定包含指定的技能', async () => {
+    // 消息中没有提到天气，模拟的意图识别会判断为闲聊；指定了天气技能时以指定为准
+    const requested: EvalCase = { id: 'requested', tags: ['requested'], requestedSkills: ['weather'], input: '杭州', expect: { task: true, skills: ['weather'], tools: ['get_weather'] } }
+    const full = await runCase(requested, { mode: 'full', model: weatherModel() })
+    expect(full).toMatchObject({ pass: true, task: true, skills: ['weather'], preloaded: ['weather'], tools: ['get_weather'] })
+    // 意图识别一次，工具执行两轮
+    expect(full.usage.calls).toBe(3)
+
+    const route = await runCase(requested, { mode: 'route', model: weatherModel() })
+    expect(route).toMatchObject({ pass: true, task: true, preloaded: ['weather'] })
+    expect(route.usage.calls).toBe(1)
+  })
+
   it('意图识别的输出无法解析时不通过', async () => {
     const model = new MockLanguageModelV3({
       doGenerate: async () => ({ content: [{ type: 'text', text: '这是任务' }], finishReason: { unified: 'stop', raw: 'stop' }, usage, warnings: [] }),

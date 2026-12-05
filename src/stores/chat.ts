@@ -72,6 +72,8 @@ export interface ChatMessage {
   audios?: AudioRef[]
   // user 消息：附带的文档（Word、PowerPoint、Excel、PDF，数据保存在 IndexedDB 中，见 utils/documents.ts）
   documents?: DocumentRef[]
+  // user 消息：用户在输入框旁指定的技能 id（如 web、research），这一轮一定会用它们
+  requestedSkills?: string[]
   // assistant 消息：在字幕上收藏了这条回复的语音时，收藏的 id（见 stores/favorites.ts）
   favoriteId?: string
 }
@@ -87,6 +89,8 @@ export interface SendMessageOptions {
   documents?: DocumentRef[]
   // 意图明确时直接调用指定工具，跳过意图识别（如划词工具栏上的按钮）
   directCall?: DirectToolCall
+  // 用户在输入框旁指定的技能 id（如网页搜索、深度研究）：意图识别选出的技能中一定包含它们，执行时一定要用
+  requestedSkills?: string[]
 }
 
 // 主动交互时说话的选项
@@ -478,6 +482,7 @@ export const useChatStore = defineStore('chat', () => {
       const images = turn.images?.slice(0, MAX_IMAGES)
       const audios = turn.audios?.slice(0, MAX_AUDIOS)
       const documents = turn.documents?.slice(0, MAX_DOCUMENTS)
+      const requestedSkills = turn.requestedSkills?.filter((id) => agentStore.activeSkills.some((skill) => skill.id === id))
       session.messages.push({
         role: 'user',
         content: turn.content,
@@ -485,6 +490,7 @@ export const useChatStore = defineStore('chat', () => {
         ...(images?.length ? { images } : {}),
         ...(audios?.length ? { audios } : {}),
         ...(documents?.length ? { documents } : {}),
+        ...(requestedSkills?.length ? { requestedSkills } : {}),
       })
       if (session.title === '新对话' && !session.messages.some((m) => m.role === 'assistant')) {
         const attachmentTitle = images?.length ? '图片' : audios?.length ? audios[0]!.name : documents?.length ? documents[0]!.name : '新对话'
@@ -552,6 +558,8 @@ export const useChatStore = defineStore('chat', () => {
           routerModel: agentStore.resolveRouterModel(),
           skills: agentStore.activeSkills,
           directCall: turn.directCall,
+          // 用户在输入框旁指定的技能：照常意图识别，但一定会用它们（也可以再用其他技能）
+          requestedSkills: turn.requestedSkills,
           abortSignal: signal,
           onEvent: (event) => {
             agentStatus.value = describeAgentEvent(event)

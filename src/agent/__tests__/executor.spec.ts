@@ -5,6 +5,7 @@ import { MockLanguageModelV3 } from 'ai/test'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { preloadedSkills, runAgent } from '@/agent'
+import { applyAgentEvent, createTrace } from '@/agent/trace'
 
 // 模型调用的参数与结果的类型（@ai-sdk/provider 不是项目的直接依赖，从模拟模型上取）
 type CallOptions = Parameters<MockLanguageModelV3['doGenerate']>[0]
@@ -296,6 +297,75 @@ describe('意图识别与按需加载技能', () => {
     await executeSkills({ model, messages: [{ role: 'user', content: '你好' }], skills: [pictureSkill] }, [pictureSkill])
     expect(toolsOf(calls[0]!)).toEqual(executorTools('read_picture'))
     expect(systemOf(calls[0]!)).not.toContain('可以加载的技能')
+  })
+})
+
+describe('用户在输入框旁指定技能', () => {
+  const messages = [{ role: 'user' as const, content: '照着这张图写周报' }]
+  // 交给意图识别的对话（用户消息的文字）
+  const userTextOf = (options: CallOptions) => options.prompt
+    .filter((message) => message.role === 'user')
+    .map((message) => (message.content as { type: string, text?: string }[]).map((part) => part.text ?? '').join(''))
+    .join('\n')
+
+  it('照常意图识别，提示中说明指定的技能必须执行；结果中一定包含它，意图识别选出的其他技能也一起加载', async () => {
+    writeDocument.mockClear()
+    const { model, calls } = scriptedModel([
+      // 意图识别漏选了指定的文档技能，只选了图片理解
+      text('{"task": true, "steps": ["读出图片中的要求", "写成 Word 文档"], "skills": ["picture"], "reason": "先看图"}'),
+      call('read_picture', {}),
+      call('write_document', { title: '周报' }),
+      text('写好了周报.docx'),
+    ])
+    const events: AgentEvent[] = []
+    const result = await runAgent({
+      model,
+      messages,
+      skills: [pictureSkill, documentSkill, unusedSkill],
+      requestedSkills: ['document'],
+      background: '# 关于用户的已知信息\n- 用户是产品经理',
+      onEvent: (event) => events.push(event),
+    })
+
+    const [router, first] = calls
+    expect(systemOf(router!)).toContain('最新消息后面附有「用户指定的技能」时，这些技能必须执行')
+    expect(userTextOf(router!)).toContain('# 用户指定的技能\n用户在输入框旁指定了「Office 文档」（document），这些技能必须执行')
+    // 指定的技能与意图识别选出的技能都已加载，拆出的步骤照常写进提示
+    expect(toolsOf(first!)).toEqual(executorTools('load_skills', 'read_picture', 'write_document'))
+    expect(systemOf(first!)).toContain('# 用户指定的技能\n用户在输入框旁指定了「Office 文档」，这次一定要使用')
+    expect(systemOf(first!)).toContain('其他技能也可以使用')
+    expect(systemOf(first!)).toContain('# 请求的步骤（意图识别拆出的，供参考）\n1. 读出图片中的要求\n2. 写成 Word 文档')
+    expect(systemOf(first!)).toContain('- 用户是产品经理')
+    expect(result?.toolCalls.map((item) => item.toolName)).toEqual(['read_picture', 'write_document'])
+
+    expect(events.find((event) => event.type === 'routed')).toMatchObject({ decision: { task: true, skills: ['document', 'picture'], requested: ['document'] } })
+    const trace = createTrace()
+    for (const event of events) applyAgentEvent(trace, event)
+    expect(trace.nodes[0]).toMatchObject({ kind: 'route', task: true, requested: ['document'], preloaded: ['图片理解', 'Office 文档'] })
+  })
+
+  it('意图识别判断为闲聊时以用户的指定为准；执行阶段没有调用工具时也保留结果，角色回复时能说明原因', async () => {
+    const { model, calls } = scriptedModel([
+      text('{"task": false, "reason": "闲聊"}'),
+      text('消息里没有可以写成文档的内容，需要用户说明周报写什么'),
+    ])
+    const result = await runAgent({ model, messages, skills: [documentSkill], requestedSkills: ['document'] })
+    expect(toolsOf(calls[1]!)).toEqual(executorTools('write_document'))
+    expect(result).toMatchObject({ toolCalls: [], summary: '消息里没有可以写成文档的内容，需要用户说明周报写什么' })
+  })
+
+  it('意图识别出错时也加载指定的技能', async () => {
+    const { model, calls } = scriptedModel([new Error('小模型的配置有误'), call('write_document', { title: '周报' }), text('写好了')])
+    const result = await runAgent({ model, messages, skills: [pictureSkill, documentSkill], requestedSkills: ['document'] })
+    expect(toolsOf(calls[1]!)).toContain('write_document')
+    expect(result?.toolCalls.map((item) => item.toolName)).toEqual(['write_document'])
+  })
+
+  it('指定的技能不可用（被禁用）时忽略，照常意图识别', async () => {
+    const { model, calls } = scriptedModel([text('{"task": false, "reason": "闲聊"}')])
+    const result = await runAgent({ model, messages, skills: [pictureSkill], requestedSkills: ['document'] })
+    expect(result).toBeNull()
+    expect(userTextOf(calls[0]!)).not.toContain('用户指定的技能')
   })
 })
 

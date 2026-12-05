@@ -1207,6 +1207,71 @@ svg {
   color: rgb(255 255 255 / 45%);
 }
 
+/* 指定的技能：输入框上方（可以取消），以及发送后的消息上 */
+.pending-skill,
+.message-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pending-skill {
+  margin-bottom: 8px;
+}
+
+.message-skills {
+  justify-content: flex-end;
+  margin-bottom: 6px;
+}
+
+.skill-chip {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: #cfe0ff;
+  background: rgb(91 157 255 / 14%);
+  border: 1px solid rgb(91 157 255 / 35%);
+  border-radius: 999px;
+}
+
+.skill-chip.selected {
+  padding-right: 5px;
+}
+
+.skill-chip svg {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.8;
+}
+
+.skill-chip-remove {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  color: rgb(207 224 255 / 70%);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 50%;
+}
+
+.skill-chip-remove:hover {
+  color: #fff;
+  background: rgb(255 255 255 / 12%);
+}
+
+.skill-chip-remove svg {
+  width: 10px;
+  height: 10px;
+}
+
 .audio-remove,
 .file-remove {
   display: inline-flex;
@@ -1465,6 +1530,8 @@ svg {
 }
 
 .composer {
+  /* 「+」菜单（ComposerMenu）相对于输入框定位 */
+  position: relative;
   display: flex;
   gap: 8px;
   align-items: flex-end;

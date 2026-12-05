@@ -1,0 +1,208 @@
+/* 菜单相对于整个输入框定位（InteractiveArea.css 中 .composer 是 position: relative），和输入框一样宽 */
+.composer-menu {
+  display: flex;
+}
+
+/* 「+」按钮：与输入框旁其他按钮的样式相同 */
+.menu-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: var(--text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 9px;
+  transition:
+    color 0.15s,
+    background 0.15s,
+    transform 0.2s;
+}
+
+.menu-toggle svg {
+  width: 18px;
+  height: 18px;
+  transition: transform 0.2s;
+}
+
+.menu-toggle:hover:not(:disabled),
+.menu-toggle.open {
+  color: #fff;
+  background: rgb(255 255 255 / 8%);
+}
+
+.menu-toggle.open svg {
+  transform: rotate(45deg);
+}
+
+/* 指定了技能时高亮 */
+.menu-toggle.active {
+  color: #9cc4ff;
+}
+
+.menu-toggle:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: 520px;
+  max-height: min(440px, 70vh);
+  box-sizing: border-box;
+  padding: 10px;
+  overflow-y: auto;
+  background: rgb(24 28 40 / 97%);
+  border: 1px solid rgb(255 255 255 / 10%);
+  border-radius: 16px;
+  box-shadow: 0 16px 40px rgb(0 0 0 / 45%);
+  backdrop-filter: blur(18px);
+  transform-origin: bottom left;
+}
+
+.menu-label {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 2px 4px 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-faint);
+}
+
+.menu-label span {
+  font-weight: 400;
+}
+
+.attachments {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  gap: 6px;
+}
+
+.attachment {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  align-items: center;
+  padding: 9px 4px 8px;
+  font: inherit;
+  font-size: 12px;
+  color: rgb(255 255 255 / 85%);
+  cursor: pointer;
+  background: rgb(255 255 255 / 5%);
+  border: 1px solid rgb(255 255 255 / 7%);
+  border-radius: 12px;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+
+.attachment svg {
+  width: 19px;
+  height: 19px;
+  color: #9cc4ff;
+}
+
+.skills {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.skill {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  min-width: 0;
+  padding: 7px 8px;
+  font: inherit;
+  color: rgb(255 255 255 / 88%);
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+
+.skill svg {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  color: #9cc4ff;
+  background: rgb(91 157 255 / 12%);
+  border-radius: 9px;
+}
+
+.skill-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.skill-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.skill-description {
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--text-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment:hover:not(:disabled),
+.skill:hover {
+  background: rgb(255 255 255 / 9%);
+  border-color: rgb(255 255 255 / 12%);
+}
+
+.attachment:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.skill.selected {
+  background: rgb(91 157 255 / 16%);
+  border-color: rgb(91 157 255 / 45%);
+}
+
+.attachment svg,
+.skill svg,
+.menu-toggle svg {
+  fill: none;
+  stroke: currentcolor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.menu-enter-active,
+.menu-leave-active {
+  transition:
+    opacity 0.15s,
+    transform 0.15s;
+}
+
+.menu-enter-from,
+.menu-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.97);
+}

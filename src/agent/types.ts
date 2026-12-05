@@ -52,6 +52,8 @@ export interface RouteDecision {
   steps?: string[]
   /** 完成所有步骤需要的技能 id（还没有核对是否存在） */
   skills?: string[]
+  /** 用户在输入框旁指定的技能 id：一定是任务，skills 中一定包含它们（意图识别也可以再选其他技能） */
+  requested?: string[]
 }
 
 /**
@@ -201,6 +203,11 @@ export interface AgentRunOptions extends SkillHost {
   skills: Skill[]
   /** 直接调用指定工具，跳过意图识别与工具执行阶段的 LLM */
   directCall?: DirectToolCall
+  /**
+   * 用户在输入框旁指定的技能 id（如网页搜索、深度研究）：照常经过意图识别，但选出的技能中一定包含它们
+   * （意图识别也可以再选其他技能），并要求工具执行阶段一定使用它们。不可用（被禁用）的技能会被忽略
+   */
+  requestedSkills?: string[]
   /**
    * 提供给工具执行阶段的背景信息（如从长期记忆中检索到的用户信息）。
    * 可以传入 Promise：工具执行阶段开始前才会等待它，因此可以与意图识别并行准备

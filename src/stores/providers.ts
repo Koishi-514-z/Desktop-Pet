@@ -1,16 +1,23 @@
-import { computed, onMounted, ref, watch } from 'vue'
+import { onMounted, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { useLocalStorage } from '@vueuse/core'
 import { del, get, post } from '@/utils/web'
 import { dashscopeCompatibleUrl, dashscopeModels } from '@/utils/dashscope'
 import { deleteElevenLabsVoice, listElevenLabsVoices } from '@/utils/elevenlabs'
 import { deleteFishAudioVoice, FISH_AUDIO_ASR_MODELS, FISH_AUDIO_TTS_MODELS, listFishAudioVoices, validateFishAudio } from '@/utils/fish-audio'
+import {
+  deleteGptSovitsVoice,
+  importGptSovitsVoice,
+  listGptSovitsModels,
+  listGptSovitsVoices,
+  switchGptSovitsVoice,
+} from '@/utils/gpt-sovits'
 import { deleteMiniMaxVoice, listMiniMaxVoices, MINIMAX_TTS_MODELS, validateMiniMax } from '@/utils/minimax'
 
 export type ProviderCategory = 'llm' | 'tts' | 'asr'
 
 // provider 所使用的 API 协议，决定 ChatStore / SpeechStore / TranscriptionStore 中使用哪个 AI SDK 适配器与其通信
-export type ProviderProtocol = 'openai' | 'anthropic' | 'google' | 'elevenlabs' | 'index-tts' | 'dashscope' | 'minimax' | 'fish-audio'
+export type ProviderProtocol = 'openai' | 'anthropic' | 'google' | 'elevenlabs' | 'index-tts' | 'gpt-sovits' | 'dashscope' | 'minimax' | 'fish-audio'
 
 // 不需要配置 baseUrl 的协议（使用固定的官方接口地址）
 const PROTOCOLS_WITHOUT_BASE_URL: ProviderProtocol[] = ['elevenlabs', 'fish-audio']
@@ -20,7 +27,7 @@ export function protocolRequiresBaseUrl(protocol: ProviderProtocol): boolean {
 }
 
 // apiKey 可选的协议（本地部署的服务通常不需要鉴权）
-const PROTOCOLS_WITH_OPTIONAL_API_KEY: ProviderProtocol[] = ['index-tts']
+const PROTOCOLS_WITH_OPTIONAL_API_KEY: ProviderProtocol[] = ['index-tts', 'gpt-sovits']
 
 export function protocolRequiresApiKey(protocol: ProviderProtocol): boolean {
   return !PROTOCOLS_WITH_OPTIONAL_API_KEY.includes(protocol)
@@ -37,7 +44,7 @@ export interface ProviderVoice {
   id: string
   name: string
   description?: string
-  // 可以通过 provider.deleteVoice 删除：账号里自己的音色（IndexTTS 上传的、ElevenLabs / Fish Audio / MiniMax 自己创建的），
+  // 可以通过 provider.deleteVoice 删除：账号里自己的音色（IndexTTS / CosyVoice 上传的、GPT-SoVITS 导入的、ElevenLabs / Fish Audio / MiniMax 自己创建的），
   // 官方预置、公共声线库里的不能删
   deletable?: boolean
   // 服务商内部的音色类别，删除时要用（如 MiniMax 的 voice_cloning、voice_generation）
@@ -65,9 +72,64 @@ export interface Provider {
   // 用户给模型和声线打的分（1~5 星），键为模型 / 声线 id；刷新列表时不会丢失
   ratings?: ProviderRatings
   listVoices?: () => Promise<ProviderVoice[]>
-  // 支持自定义音色的 TTS provider 使用（如 index-tts）：上传音色参考音频 / 删除音色
-  uploadVoice?: (file: Blob, name: string, options?: { overwrite?: boolean }) => Promise<ProviderVoice>
+  // 支持自定义音色的 TTS provider 使用（如 index-tts、cosyvoice）：上传音色参考音频 / 删除音色
+  uploadVoice?: (file: Blob, name: string, options?: UploadVoiceOptions) => Promise<ProviderVoice>
   deleteVoice?: (voiceId: string) => Promise<void>
+  // 用服务端已有的文件创建音色的 TTS provider 使用（如 gpt-sovits）
+  importVoice?: (voice: ImportVoiceOptions) => Promise<ProviderVoice>
+  // 换音色时服务端要重新加载模型的 TTS provider 使用（如 gpt-sovits）：选中音色时就让服务端切换，不用等到开口时
+  switchVoice?: (voiceId: string) => Promise<void>
+  // 可以切换 LoRA 的 TTS provider 使用（如 cosyvoice）：查询 / 切换 LoRA，切换后返回正在使用的 LoRA
+  listLoras?: () => Promise<ProviderLoras>
+  selectLora?: (loraId: string) => Promise<string>
+}
+
+// 在底模上微调出来的权重，由服务端加载
+export interface ProviderLora {
+  id: string
+  name: string
+  description?: string
+}
+
+export interface ProviderLoras {
+  // 服务端正在使用的 LoRA
+  current: string
+  loras: ProviderLora[]
+}
+
+export interface LoraState extends ProviderLoras {
+  loading: boolean
+  // 正在切换到的 LoRA（要重新加载权重，需要一些时间），没有在切换时为空
+  switchingTo: string
+  error: string
+}
+
+export interface UploadVoiceOptions {
+  // 已有同名音色时覆盖
+  overwrite?: boolean
+  // 参考音频里说的话（cosyvoice 使用，合成时更像）
+  transcript?: string
+}
+
+// 权重与参考音频都是服务端项目内的文件路径
+export interface ImportVoiceOptions {
+  id: string
+  // 显示的名称，默认与 id 相同
+  name?: string
+  gpt: string
+  sovits: string
+  refAudio: string
+  // 参考音频里说的话与它的语言
+  refText: string
+  refLang: string
+  // 用这个音色合成的语言
+  textLang: string
+}
+
+export interface VoiceSwitchState {
+  // 正在切换到的音色，没有在切换时为空
+  switchingTo: string
+  error: string
 }
 
 export type RatingKind = 'models' | 'voices'
@@ -88,7 +150,7 @@ export function sortByRating<T extends { id: string }>(items: T[], provider: Pic
 }
 
 // 由协议决定的 provider 方法，不会被持久化，需要在加载后重新挂载
-export type ProviderHandlers = Pick<Provider, 'validator' | 'listModels' | 'listVoices' | 'uploadVoice' | 'deleteVoice'>
+export type ProviderHandlers = Pick<Provider, 'validator' | 'listModels' | 'listVoices' | 'uploadVoice' | 'deleteVoice' | 'importVoice' | 'switchVoice' | 'listLoras' | 'selectLora'>
 type ProviderHandlerKey = keyof ProviderHandlers
 
 // 缓存有效期：24 小时
@@ -497,7 +559,7 @@ const PROTOCOL_HANDLERS: Record<ProviderProtocol, ProviderHandlers> = {
       }
     },
     // 上传新的音色参考音频，服务端会将其转换为 wav 并保存为同名预设。失败时抛出异常，由调用方提示用户
-    uploadVoice: async function (this: Provider, file: Blob, name: string, options: { overwrite?: boolean } = {}) {
+    uploadVoice: async function (this: Provider, file: Blob, name: string, options: UploadVoiceOptions = {}) {
       const body = new FormData()
       body.append('name', name)
       body.append('file', file, file instanceof File ? file.name : `${name}.wav`)
@@ -513,6 +575,47 @@ const PROTOCOL_HANDLERS: Record<ProviderProtocol, ProviderHandlers> = {
       await del(`${this.baseUrl.replace(/\/$/, '')}/audio/voices/${encodeURIComponent(voiceId)}`, {
         headers: indexTTSHeaders(this),
       })
+    },
+  },
+  // 本地部署的 GPT-SoVITS，请求通过 Rust 端发出（见 utils/gpt-sovits.ts）
+  'gpt-sovits': {
+    validator: async function (this: Provider) {
+      try {
+        await listGptSovitsModels(this)
+        return true
+      }
+      catch (error) {
+        console.error(error)
+        return false
+      }
+    },
+    listModels: async function (this: Provider) {
+      try {
+        return await listGptSovitsModels(this)
+      }
+      catch (error) {
+        console.error(error)
+        return []
+      }
+    },
+    listVoices: async function (this: Provider) {
+      try {
+        return await listGptSovitsVoices(this)
+      }
+      catch (error) {
+        console.error(error)
+        return []
+      }
+    },
+    // 切换、导入、移除音色失败时抛出异常（带着服务端给出的原因），由调用方提示用户
+    switchVoice: async function (this: Provider, voiceId: string) {
+      await switchGptSovitsVoice(this, voiceId)
+    },
+    importVoice: async function (this: Provider, voice: ImportVoiceOptions) {
+      return await importGptSovitsVoice(this, voice)
+    },
+    deleteVoice: async function (this: Provider, voiceId: string) {
+      await deleteGptSovitsVoice(this, voiceId)
     },
   },
 }
@@ -611,6 +714,21 @@ const defaultProviders: Provider[] = [
     voices: [],
     selectedVoiceId: '',
     ...PROTOCOL_HANDLERS['index-tts'],
+  },
+  {
+    id: 'gpt-sovits',
+    name: 'GPT-SoVITS',
+    category: 'tts',
+    protocol: 'gpt-sovits',
+    baseUrl: 'http://127.0.0.1:9881/v1',
+    apiKey: '',
+    description: '本地部署的 GPT-SoVITS',
+    isValid: false,
+    models: [],
+    selectedModelId: '',
+    voices: [],
+    selectedVoiceId: '',
+    ...PROTOCOL_HANDLERS['gpt-sovits'],
   },
   {
     id: 'openai-asr',
@@ -742,6 +860,13 @@ export const useProvidersStore = defineStore('providers', () => {
   // 缓存的已加载的 provider 信息（models / isValid 等）
   const cachedProviders = useLocalStorage<ProviderInfoCache[]>('settings/providers/cached', [])
 
+  // 各 provider 的 LoRA。正在使用哪个由服务端决定（重启后会回到启动时指定的，也可能在别处切换），所以不保存、不缓存，用到时查询。
+  // 放在 store 中，切换到一半离开设置页再回来，仍然知道正在切换
+  const loraStates = ref<Record<string, LoraState>>({})
+
+  // 各 provider 切换音色的进度（仅 switchVoice），同样放在 store 中
+  const voiceSwitchStates = ref<Record<string, VoiceSwitchState>>({})
+
   // 当前选中的 LLM / TTS / 语音识别 provider id
   const currentLLMProviderId = useLocalStorage<string>('settings/providers/currentLLM', DEFAULT_CURRENT_PROVIDER_IDS.llm)
   const currentTTSProviderId = useLocalStorage<string>('settings/providers/currentTTS', DEFAULT_CURRENT_PROVIDER_IDS.tts)
@@ -780,6 +905,8 @@ export const useProvidersStore = defineStore('providers', () => {
 
     providers.value.splice(index, 1)
     cachedProviders.value = cachedProviders.value.filter((p) => p.id !== id)
+    delete loraStates.value[id]
+    delete voiceSwitchStates.value[id]
 
     for (const current of Object.values(currentProviderIds)) {
       if (current.value === id) current.value = ''
@@ -890,6 +1017,9 @@ export const useProvidersStore = defineStore('providers', () => {
 
   // 强制刷新 provider 信息（忽略缓存），供用户手动刷新使用
   async function refreshProviderInfo(id: string) {
+    // 上一次切换音色失败的原因已经过时
+    const switchState = voiceSwitchStates.value[id]
+    if (switchState) switchState.error = ''
     await loadProviderInfo(id, { force: true })
   }
 
@@ -903,13 +1033,48 @@ export const useProvidersStore = defineStore('providers', () => {
   }
 
   // 为支持自定义音色的 TTS provider 上传新的音色参考音频，返回新建的声线
-  async function uploadProviderVoice(id: string, file: Blob, name: string, options?: { overwrite?: boolean }) {
+  async function uploadProviderVoice(id: string, file: Blob, name: string, options?: UploadVoiceOptions) {
     const provider = getProviderById(id)
     if (!provider?.uploadVoice) throw new Error('该 Provider 不支持上传音色')
 
     const voice = await provider.uploadVoice(file, name, options)
     await reloadVoices(provider)
     return voice
+  }
+
+  // 用服务端已有的文件创建音色，返回新建的声线
+  async function importProviderVoice(id: string, options: ImportVoiceOptions) {
+    const provider = getProviderById(id)
+    if (!provider?.importVoice) throw new Error('该 Provider 不支持导入音色')
+
+    const voice = await provider.importVoice(options)
+    await reloadVoices(provider)
+    return voice
+  }
+
+  /** 选中声线。换音色要重新加载模型的 provider 会让服务端马上切换；失败时选回原来的，原因记在 error 中 */
+  async function selectVoice(id: string, voiceId: string) {
+    const provider = getProviderById(id)
+    const previous = provider?.selectedVoiceId
+    if (!provider || previous === voiceId || voiceSwitchStates.value[id]?.switchingTo) return
+
+    // 先选中再切换：切换期间轮到合成的句子也用新的音色，不会让服务端又切换回去
+    provider.selectedVoiceId = voiceId
+    if (!provider.switchVoice) return
+
+    voiceSwitchStates.value[id] = { switchingTo: voiceId, error: '' }
+    const state = voiceSwitchStates.value[id]!
+    try {
+      await provider.switchVoice(voiceId)
+    }
+    catch (error) {
+      console.error(error)
+      state.error = `切换失败：${error instanceof Error ? error.message : String(error)}`
+      if (provider.selectedVoiceId === voiceId) provider.selectedVoiceId = previous
+    }
+    finally {
+      state.switchingTo = ''
+    }
   }
 
   // 删除支持自定义音色的 TTS provider 中的声线
@@ -920,6 +1085,50 @@ export const useProvidersStore = defineStore('providers', () => {
     await provider.deleteVoice(voiceId)
     setRating(id, 'voices', voiceId, 0)
     await reloadVoices(provider)
+  }
+
+  /** 查询 provider 的 LoRA 列表与正在使用的 LoRA；失败时原因记在 error 中 */
+  async function loadLoras(id: string) {
+    const provider = getProviderById(id)
+    if (!provider?.listLoras) return
+
+    loraStates.value[id] ??= { current: '', loras: [], loading: false, switchingTo: '', error: '' }
+    const state = loraStates.value[id]!
+    // 正在切换时，服务端报告的还是切换前的
+    if (state.switchingTo) return
+
+    state.loading = true
+    state.error = ''
+    try {
+      Object.assign(state, await provider.listLoras())
+    }
+    catch (error) {
+      console.error(error)
+      Object.assign(state, { current: '', loras: [], error: `获取 LoRA 列表失败：${error instanceof Error ? error.message : String(error)}` })
+    }
+    finally {
+      state.loading = false
+    }
+  }
+
+  /** 切换 LoRA，对之后的语音合成生效；失败时仍使用原来的，原因记在 error 中 */
+  async function switchLora(id: string, loraId: string) {
+    const provider = getProviderById(id)
+    const state = loraStates.value[id]
+    if (!provider?.selectLora || !state || state.switchingTo) return
+
+    state.switchingTo = loraId
+    state.error = ''
+    try {
+      state.current = await provider.selectLora(loraId)
+    }
+    catch (error) {
+      console.error(error)
+      state.error = `切换失败：${error instanceof Error ? error.message : String(error)}`
+    }
+    finally {
+      state.switchingTo = ''
+    }
   }
 
   /** 手动输入音色 ID 并选中，合成语音时会使用它；列表中已有这个音色时直接选中 */
@@ -975,12 +1184,19 @@ export const useProvidersStore = defineStore('providers', () => {
       // 不支持自定义音色的协议为 undefined，切换协议时会一并清除
       provider.uploadVoice = handlers.uploadVoice
       provider.deleteVoice = handlers.deleteVoice
+      provider.importVoice = handlers.importVoice
+      provider.switchVoice = handlers.switchVoice
+      // 不支持 LoRA 的协议同样为 undefined
+      provider.listLoras = handlers.listLoras
+      provider.selectLora = handlers.selectLora
     }
   }
 
   function resetAllToDefault() {
     providers.value = cloneProviders(defaultProviders)
     cachedProviders.value = []
+    loraStates.value = {}
+    voiceSwitchStates.value = {}
     currentLLMProviderId.value = DEFAULT_CURRENT_PROVIDER_IDS.llm
     currentTTSProviderId.value = DEFAULT_CURRENT_PROVIDER_IDS.tts
     currentASRProviderId.value = DEFAULT_CURRENT_PROVIDER_IDS.asr
@@ -996,6 +1212,8 @@ export const useProvidersStore = defineStore('providers', () => {
 
   return {
     providers,
+    loraStates,
+    voiceSwitchStates,
     currentLLMProviderId,
     currentTTSProviderId,
     currentASRProviderId,
@@ -1009,7 +1227,11 @@ export const useProvidersStore = defineStore('providers', () => {
     updateProvider,
     refreshProviderInfo,
     uploadProviderVoice,
+    importProviderVoice,
+    selectVoice,
     deleteProviderVoice,
+    loadLoras,
+    switchLora,
     addCustomVoice,
     removeCustomVoice,
     setRating,

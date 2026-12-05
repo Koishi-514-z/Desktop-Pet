@@ -3,7 +3,7 @@ import type { Provider } from '@/stores/providers'
 /**
  * 情绪标签：桌宠在回复中插入的、用方括号括起来的英文标签，如 [happy]、[laughs]、[short pause]。
  *
- * - 语音合成：支持标签的服务商（Fish Audio、ElevenLabs v3 / v4）原样收到标签，据此调整语气、发出笑声、停顿；
+ * - 语音合成：支持标签的服务商（ElevenLabs v3 / v4）原样收到标签，据此调整语气、发出笑声、停顿；
  *   其他服务商收到的文字去掉了标签，免得把标签念出来（见 supportsEmotionTags）；
  * - 表情与动作：随机播放 Live2D 模型上带有同名标签（如 happy、giggles）的一个表情或动作
  *   （标签来自模型文件，或在设置中手动、自动打的，见 live2d/tags.ts）；
@@ -127,14 +127,12 @@ export function stripEmotionTags(text: string, streaming = false): string {
 }
 
 /**
- * 语音合成服务商能否理解方括号里的标签：
- * Fish Audio 的 S2 及之后的模型（列出的模型都是）、ElevenLabs 的 Eleven v3 与 v4 系列。
- * 其他服务商（及 ElevenLabs 的旧模型）会把标签原样念出来，合成前要去掉
+ * 语音合成服务商能否理解方括号里的标签：ElevenLabs 的 Eleven v3 与 v4 系列。
+ * 其他服务商（及 ElevenLabs 的旧模型）会把标签原样念出来，合成前要去掉。
+ * Fish Audio 的 S2 模型虽然认得标签，但带上标签后语气会变得很怪，所以同样去掉
  */
 export function supportsEmotionTags(provider: Pick<Provider, 'protocol' | 'selectedModelId'>): boolean {
   switch (provider.protocol) {
-    case 'fish-audio':
-      return true
     case 'elevenlabs':
       return /^eleven_v[3-9]/.test(provider.selectedModelId)
     default:

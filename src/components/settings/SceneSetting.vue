@@ -21,6 +21,11 @@ const FPS_PRESETS = [30, 60, 120, 144, 180, 240]
 // 桌宠说完后，字幕再保留多少秒
 const SUBTITLE_HIDE_DELAYS = [3, 5, 10, 30]
 
+function setSubtitleHideDelay(seconds: number) {
+  sceneStore.subtitleHideDelay = seconds
+  sceneStore.subtitleNeverHide = false
+}
+
 // 录制显示 / 隐藏快捷键时的提示（如缺少修饰键）
 const toggleShortcutHint = ref('')
 
@@ -238,7 +243,7 @@ const volumeSettings = [
         <label class="toggle-setting">
           <span class="setting-label">
             <span>显示字幕</span>
-            <span class="setting-desc">桌宠说话时在屏幕底部显示说的内容，说完后按下面的时间自动隐藏；鼠标停在字幕上时不会隐藏</span>
+            <span class="setting-desc">桌宠说话时在屏幕底部显示说的内容，说完后按下面的时间自动隐藏（鼠标停在字幕上时不会隐藏），也可以一直显示。一轮对话结束后，在最后一条消息上再点 ↓ 可以直接在字幕上输入消息</span>
           </span>
           <span class="switch">
             <input v-model="sceneStore.showSubtitle" type="checkbox" />
@@ -251,10 +256,18 @@ const volumeSettings = [
             :key="seconds"
             type="button"
             class="fps-chip"
-            :class="{ active: sceneStore.subtitleHideDelay === seconds }"
-            @click="sceneStore.subtitleHideDelay = seconds"
+            :class="{ active: !sceneStore.subtitleNeverHide && sceneStore.subtitleHideDelay === seconds }"
+            @click="setSubtitleHideDelay(seconds)"
           >
             {{ seconds }} 秒
+          </button>
+          <button
+            type="button"
+            class="fps-chip"
+            :class="{ active: sceneStore.subtitleNeverHide }"
+            @click="sceneStore.subtitleNeverHide = true"
+          >
+            一直显示
           </button>
         </div>
       </div>

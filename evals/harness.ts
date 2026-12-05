@@ -315,7 +315,9 @@ export async function runCase(testCase: EvalCase, options: RunOptions): Promise<
   let failures: Failure[]
   try {
     if (options.mode === 'route') {
-      const decision = await routeIntent({ model: routerModel ?? model, messages, skills, abortSignal })
+      // 与应用中一样：用户指定的技能交给意图识别，结果中一定包含它们
+      const requested = skills.filter((skill) => testCase.requestedSkills?.includes(skill.id))
+      const decision = await routeIntent({ model: routerModel ?? model, messages, skills, requested, abortSignal })
       observation.route = decision
       if (decision.task) observation.preloaded = preloadedSkills({ messages, skills }, decision).map((skill) => skill.id)
     }
@@ -326,6 +328,7 @@ export async function runCase(testCase: EvalCase, options: RunOptions): Promise<
         routerModel,
         messages,
         skills,
+        requestedSkills: testCase.requestedSkills,
         background: testCase.background,
         abortSignal,
         onEvent: (event) => observe(observation, event, state),

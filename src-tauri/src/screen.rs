@@ -5,13 +5,18 @@
 
 use serde::Serialize;
 
-/// 截取的窗口
+/// 截取的窗口。位置与大小为屏幕上的物理像素，与截图的范围一致（去掉了 Windows 10 起不可见的边框），
+/// 屏幕指引据此把截图中的位置换算到屏幕上
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowInfo {
   id: u32,
   title: String,
   app_name: String,
+  x: i32,
+  y: i32,
+  width: u32,
+  height: u32,
 }
 
 /// 截图最长边超过该值时缩小，减少传输与编码开销（发送给模型前前端还会再检查一次）
@@ -36,6 +41,28 @@ pub async fn get_target_window() -> Result<Option<WindowInfo>, String> {
 #[tauri::command]
 pub async fn capture_window(id: u32) -> Result<String, String> {
   tauri::async_runtime::spawn_blocking(move || imp::capture(id))
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 屏幕指引：截取窗口，并找出其中可以操作的界面元素（UI Automation）与每一行文字（文字识别）。
+/// 位置都是屏幕上的物理像素；截图覆盖的范围就是窗口的位置与大小（x、y、width、height）
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInspection {
+  /// PNG 图片的 data URL（较大的窗口会缩小）
+  image: String,
+  x: i32,
+  y: i32,
+  width: u32,
+  height: u32,
+  elements: Vec<crate::ui_elements::UiElement>,
+  texts: Vec<crate::ocr::TextLine>,
+}
+
+#[tauri::command]
+pub async fn inspect_window(id: u32) -> Result<WindowInspection, String> {
+  tauri::async_runtime::spawn_blocking(move || imp::inspect(id))
     .await
     .map_err(|e| e.to_string())?
 }
@@ -103,6 +130,10 @@ mod imp {
       id: window.id().ok()?,
       title: window.title().unwrap_or_default(),
       app_name: window.app_name().unwrap_or_default(),
+      x: window.x().unwrap_or(0),
+      y: window.y().unwrap_or(0),
+      width: window.width().unwrap_or(0),
+      height: window.height().unwrap_or(0),
     })
   }
 
@@ -126,7 +157,7 @@ mod imp {
     Ok(candidates.first().and_then(info))
   }
 
-  pub fn capture(id: u32) -> Result<String, String> {
+  fn find_window(id: u32) -> Result<Window, String> {
     let window = all_windows()?
       .into_iter()
       .find(|w| w.id().ok() == Some(id))
@@ -134,15 +165,48 @@ mod imp {
     if window.is_minimized().unwrap_or(false) {
       return Err("窗口已最小化，请先把它恢复显示".into());
     }
+    Ok(window)
+  }
 
-    let mut image = window.capture_image().map_err(|e| format!("截取窗口失败：{e}"))?;
+  /// 缩小较大的截图，编码为 PNG 的 data URL
+  fn encode(image: &image::RgbaImage) -> Result<String, String> {
     let (width, height) = image.dimensions();
     if width.max(height) > MAX_SIDE {
       let scale = MAX_SIDE as f64 / width.max(height) as f64;
       let size = |v: u32| ((v as f64 * scale).round() as u32).max(1);
-      image = imageops::thumbnail(&image, size(width), size(height));
+      return crate::capture::encode_rgba_png(&imageops::thumbnail(image, size(width), size(height)));
     }
-    crate::capture::encode_rgba_png(&image)
+    crate::capture::encode_rgba_png(image)
+  }
+
+  pub fn capture(id: u32) -> Result<String, String> {
+    let image = find_window(id)?.capture_image().map_err(|e| format!("截取窗口失败：{e}"))?;
+    encode(&image)
+  }
+
+  pub fn inspect(id: u32) -> Result<super::WindowInspection, String> {
+    let window = find_window(id)?;
+    let (x, y) = (window.x().unwrap_or(0), window.y().unwrap_or(0));
+    let (width, height) = (window.width().unwrap_or(0), window.height().unwrap_or(0));
+    let image = window.capture_image().map_err(|e| format!("截取窗口失败：{e}"))?;
+
+    // 界面元素与文字识别同时进行；文字识别用原始大小的截图，再把位置换算到屏幕上
+    let elements = std::thread::spawn(move || crate::ui_elements::list_elements(id));
+    let ratio_x = width as f64 / image.width().max(1) as f64;
+    let ratio_y = height as f64 / image.height().max(1) as f64;
+    let texts = crate::ocr::recognize(&image)
+      .into_iter()
+      .map(|line| crate::ocr::TextLine {
+        x: x + (line.x as f64 * ratio_x).round() as i32,
+        y: y + (line.y as f64 * ratio_y).round() as i32,
+        width: (line.width as f64 * ratio_x).round() as i32,
+        height: (line.height as f64 * ratio_y).round() as i32,
+        text: line.text,
+      })
+      .collect();
+    let elements = elements.join().unwrap_or_default();
+
+    Ok(super::WindowInspection { image: encode(&image)?, x, y, width, height, elements, texts })
   }
 }
 
@@ -156,6 +220,10 @@ mod imp {
 
   pub fn capture(_id: u32) -> Result<String, String> {
     Err("当前系统暂不支持截取窗口，可以把截图粘贴到对话框中".into())
+  }
+
+  pub fn inspect(_id: u32) -> Result<super::WindowInspection, String> {
+    Err("当前系统暂不支持在屏幕上指引".into())
   }
 }
 
@@ -189,6 +257,40 @@ mod tests {
 
     if let Ok(path) = std::env::var("CAPTURE_TEST_OUT") {
       std::fs::write(path, bytes).unwrap();
+    }
+  }
+
+  /// 需要桌面环境：查看一个打开着的窗口（标题包含 INSPECT_TITLE，省略时取第一个），
+  /// 设置环境变量 INSPECT_OUT 可以把结果（截图、界面元素与文字）保存为 JSON 查看
+  #[cfg(windows)]
+  #[test]
+  #[ignore = "需要桌面环境与打开着的窗口"]
+  fn inspects_window() {
+    unsafe {
+      windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+        windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+      );
+    }
+    let title = std::env::var("INSPECT_TITLE").unwrap_or_default();
+    let window = xcap::Window::all()
+      .unwrap()
+      .into_iter()
+      .find(|w| {
+        let name = w.title().unwrap_or_default();
+        !w.is_minimized().unwrap_or(true) && w.width().unwrap_or(0) > 400 && !name.is_empty() && name.contains(&title)
+      })
+      .expect("没有找到窗口");
+    let started = std::time::Instant::now();
+    let inspection = super::imp::inspect(window.id().unwrap()).unwrap();
+    eprintln!(
+      "「{}」：{} 个界面元素，{} 段文字，用时 {:?}",
+      window.title().unwrap_or_default(),
+      inspection.elements.len(),
+      inspection.texts.len(),
+      started.elapsed()
+    );
+    if let Ok(path) = std::env::var("INSPECT_OUT") {
+      std::fs::write(path, serde_json::to_string(&inspection).unwrap()).unwrap();
     }
   }
 }

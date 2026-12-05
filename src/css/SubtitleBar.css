@@ -209,6 +209,110 @@
   border-radius: 2px;
 }
 
+/* 输入模式：直接在字幕上输入消息 */
+.subtitle-input {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  width: min(520px, 56vw);
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgb(255 255 255 / 14%);
+  transition: border-color 0.2s;
+}
+
+.subtitle-input:focus-within {
+  border-bottom-color: var(--accent);
+}
+
+.subtitle-textarea {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  max-height: calc(1.7em * 3);
+  min-height: 1.7em;
+  padding: 0;
+  margin: 0;
+  overflow-y: auto;
+  font: inherit;
+  font-size: 18px;
+  line-height: 1.7;
+  letter-spacing: 0.02em;
+  color: #fff;
+  text-shadow:
+    0 1px 2px rgb(0 0 0 / 60%),
+    0 0 8px rgb(0 0 0 / 35%);
+  caret-color: var(--accent);
+  resize: none;
+  background: transparent;
+  border: none;
+  outline: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 20%) transparent;
+}
+
+.subtitle-textarea::placeholder {
+  color: rgb(255 255 255 / 45%);
+  text-shadow: none;
+}
+
+.send-button {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin-bottom: 1px;
+  color: #fff;
+  cursor: pointer;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #8a5cff));
+  border: none;
+  border-radius: 50%;
+  box-shadow: 0 4px 12px var(--accent-soft);
+  transition:
+    opacity 0.2s,
+    box-shadow 0.2s,
+    transform 0.15s;
+}
+
+.send-button svg {
+  width: 15px;
+  height: 15px;
+  margin-left: 2px;
+  fill: currentcolor;
+}
+
+.send-button:active:not(:disabled) {
+  transform: scale(0.9);
+}
+
+.send-button:disabled {
+  cursor: default;
+  box-shadow: none;
+  opacity: 0.3;
+}
+
+/* 字幕下方的一行小字：输入时的按键提示、等待回复时桌宠在做什么、从字幕发送失败的原因 */
+.subtitle-status,
+.subtitle-error {
+  margin: 4px 0 0;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subtitle-status {
+  color: rgb(255 255 255 / 55%);
+}
+
+.subtitle-error {
+  color: #ffb3c0;
+  white-space: normal;
+}
+
 /* 流式输出时的闪烁光标 */
 .caret {
   display: inline-block;
@@ -278,6 +382,12 @@
 .nav-button:disabled {
   cursor: default;
   opacity: 0.25;
+}
+
+/* 在最后一条消息上：再往下是输入模式 */
+.nav-button.to-input:hover {
+  color: #fff;
+  background: color-mix(in srgb, #6ab8ff 40%, transparent);
 }
 
 .counter {

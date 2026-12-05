@@ -11,11 +11,13 @@ import {
   useProvidersStore,
 } from '@/stores/providers'
 import RatingStars from './RatingStars.vue'
+import VoiceImportForm from './VoiceImportForm.vue'
 import {
   CATEGORY_LABELS,
   PROTOCOL_OPTIONS,
   getInitial,
   getProtocolLabel,
+  getVoiceUploadHints,
   hashHue,
 } from '@/utils/provider-options'
 
@@ -95,7 +97,10 @@ async function refresh() {
 
   refreshing.value = true
   try {
-    await providersStore.refreshProviderInfo(provider.value.id)
+    await Promise.all([
+      providersStore.refreshProviderInfo(provider.value.id),
+      providersStore.loadLoras(provider.value.id),
+    ])
   } finally {
     refreshing.value = false
   }
@@ -140,6 +145,26 @@ function selectModel(model: ProviderModel) {
   providersStore.updateProvider(provider.value.id, { selectedModelId: model.id })
 }
 
+// LoRA（仅支持 listLoras 的 provider，如 cosyvoice）：正在使用哪个由服务端决定，打开页面、连接配置变化时重新查询
+const loraQuery = ref('')
+const loraState = computed(() => providersStore.loraStates[props.providerId])
+const loras = computed(() => loraState.value?.loras ?? [])
+const filteredLoras = computed(() => loras.value.filter((lora) => matches(lora, loraQuery.value)))
+const currentLoraName = computed(() => {
+  const current = loraState.value?.current ?? ''
+  return loras.value.find((lora) => lora.id === current)?.name ?? current
+})
+
+watch(
+  () => [props.providerId, provider.value?.protocol, provider.value?.baseUrl, provider.value?.apiKey],
+  () => providersStore.loadLoras(props.providerId),
+  { immediate: true },
+)
+
+function switchLora(loraId: string) {
+  if (loraState.value?.current !== loraId) providersStore.switchLora(props.providerId, loraId)
+}
+
 // 声线：手动输入的音色在前，之后是接口获取的声线
 const voiceQuery = ref('')
 const voices = computed(() => (provider.value ? getProviderVoices(provider.value) : []))
@@ -147,10 +172,18 @@ const filteredVoices = computed(() => arrange(voices.value.filter((v) => matches
 const selectedVoice = computed(() => voices.value.find((v) => v.id === provider.value?.selectedVoiceId))
 const customVoiceIds = computed(() => new Set((provider.value?.customVoices ?? []).map((v) => v.id)))
 
+// 换音色时服务端要重新加载模型的 provider（如 gpt-sovits）：切换的进度与失败原因
+const voiceSwitchState = computed(() => providersStore.voiceSwitchStates[props.providerId])
+
 function selectVoice(voice: ProviderVoice) {
-  if (!provider.value) return
-  providersStore.updateProvider(provider.value.id, { selectedVoiceId: voice.id })
+  providersStore.selectVoice(props.providerId, voice.id)
 }
+
+const emptyVoicesHint = computed(() => {
+  if (provider.value?.uploadVoice) return '暂无声线，可以在上方手动输入音色 ID，或在下方上传参考音频创建音色。'
+  if (provider.value?.importVoice) return '暂无声线。请确认服务已经启动并点击「刷新」，或在下方导入音色。'
+  return '暂无可用声线，可以在上方手动输入音色 ID。'
+})
 
 // 手动输入音色 ID：列表中没有想要的音色时使用（如 Fish Audio 声线库中的其他声线）
 const customVoiceId = ref('')
@@ -180,13 +213,17 @@ function voiceAvatarStyle(voice: ProviderVoice) {
   }
 }
 
-// 自定义音色上传（仅支持 uploadVoice 的 provider，如 index-tts）
+// 自定义音色上传（仅支持 uploadVoice 的 provider，如 index-tts、cosyvoice）
 const voiceName = ref('')
+// 参考音频里说的话（仅部分 provider 需要，如 cosyvoice）
+const voiceTranscript = ref('')
 const voiceFile = ref<File | null>(null)
 const voiceFileInput = ref<HTMLInputElement | null>(null)
 const uploadingVoice = ref(false)
 const voiceMessage = ref<{ type: 'success' | 'error'; text: string } | null>(null)
 const draggingFile = ref(false)
+
+const voiceUploadHints = computed(() => getVoiceUploadHints(provider.value?.protocol))
 
 const canUploadVoice = computed(
   () => voiceName.value.trim() !== '' && voiceFile.value !== null && !uploadingVoice.value,
@@ -218,9 +255,11 @@ async function uploadVoice() {
       provider.value.id,
       voiceFile.value!,
       voiceName.value.trim(),
+      voiceUploadHints.value.transcript ? { transcript: voiceTranscript.value.trim() } : undefined,
     )
     voiceMessage.value = { type: 'success', text: `已上传音色「${voice.name}」` }
     voiceName.value = ''
+    voiceTranscript.value = ''
     voiceFile.value = null
     if (voiceFileInput.value) voiceFileInput.value.value = ''
   } catch (error) {
@@ -234,7 +273,7 @@ async function uploadVoice() {
   }
 }
 
-// 删除音色（IndexTTS 上传的音色、ElevenLabs 账号里自己的音色）：结果显示在声线面板里（不是每个 provider 都有上传区）
+// 删除音色（IndexTTS、CosyVoice 上传的音色，GPT-SoVITS 导入的音色，ElevenLabs 账号里自己的音色）：结果显示在声线面板里（不是每个 provider 都有上传区）
 const deletingVoiceId = ref('')
 const deleteMessage = ref<{ type: 'success' | 'error'; text: string } | null>(null)
 const deleteMessageEl = ref<HTMLElement | null>(null)
@@ -249,10 +288,12 @@ watch(deleteMessage, async (message) => {
 async function deleteVoice(voice: ProviderVoice) {
   const p = provider.value
   if (!p || deletingVoiceId.value) return
-  // 本地服务删的是上传的参考音频；服务商删的是账号里的音色，提醒一下删了就没了
-  const question = p.protocol === 'index-tts'
-    ? `确定删除音色「${voice.name}」吗？`
-    : `确定从 ${p.name} 删除音色「${voice.name}」吗？\n会通过接口从你的账号里删掉，自己创建的音色删除后无法恢复。`
+  // 本地服务删的是上传的参考音频（GPT-SoVITS 只移除登记）；服务商删的是账号里的音色，提醒一下删了就没了
+  const question = p.protocol === 'gpt-sovits'
+    ? `确定移除音色「${voice.name}」吗？\n不会删除它的权重和音频文件，之后可以重新导入。`
+    : p.protocol === 'index-tts' || p.protocol === 'cosyvoice'
+      ? `确定删除音色「${voice.name}」吗？`
+      : `确定从 ${p.name} 删除音色「${voice.name}」吗？\n会通过接口从你的账号里删掉，自己创建的音色删除后无法恢复。`
   if (!confirm(question)) return
 
   deletingVoiceId.value = voice.id
@@ -451,6 +492,70 @@ function remove() {
       </p>
     </section>
 
+    <!-- LoRA -->
+    <section v-if="provider.listLoras" class="panel">
+      <div class="panel-head">
+        <h4 class="panel-title">
+          LoRA
+          <span v-if="loras.length > 0" class="count">{{ loras.length }}</span>
+        </h4>
+        <span v-if="currentLoraName" class="panel-hint" :title="loraState?.current">当前：{{ currentLoraName }}</span>
+      </div>
+
+      <template v-if="loras.length > 0">
+        <p class="panel-note">
+          点击切换，对之后的语音合成生效。切换时服务端要重新加载模型，期间的语音会排队等待；服务端重启后，回到启动时指定的 LoRA。
+        </p>
+
+        <div v-if="loras.length > SEARCH_THRESHOLD" class="search-box">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" />
+          </svg>
+          <input v-model="loraQuery" type="text" placeholder="搜索 LoRA" />
+        </div>
+
+        <div class="option-grid">
+          <button
+            v-for="lora in filteredLoras"
+            :key="lora.id"
+            type="button"
+            class="option-card lora-card"
+            :class="{ selected: lora.id === loraState?.current, switching: lora.id === loraState?.switchingTo }"
+            :disabled="!!loraState?.switchingTo"
+            :title="lora.id"
+            @click="switchLora(lora.id)"
+          >
+            <span class="option-icon">
+              <svg v-if="lora.id === loraState?.switchingTo" class="button-icon spinning" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4" />
+                <path d="M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4" />
+              </svg>
+              <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3l9 5-9 5-9-5z" />
+                <path d="M3 13l9 5 9-5" />
+              </svg>
+            </span>
+            <span class="option-text">
+              <span class="option-name">{{ lora.name }}</span>
+              <span v-if="lora.id === loraState?.switchingTo" class="option-meta">正在切换…</span>
+              <span v-else-if="lora.description" class="option-meta">{{ lora.description }}</span>
+              <span v-else-if="lora.id !== lora.name" class="option-meta mono">{{ lora.id }}</span>
+            </span>
+            <span class="option-check">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+            </span>
+          </button>
+        </div>
+        <p v-if="filteredLoras.length === 0" class="empty-hint">没有匹配的 LoRA</p>
+        <p v-if="loraState?.error" class="message error">{{ loraState.error }}</p>
+      </template>
+
+      <p v-else class="empty-state">
+        {{ loraState?.error || (loraState?.loading ? '正在获取 LoRA 列表…' : '服务端没有可用的 LoRA。') }}
+      </p>
+    </section>
+
     <!-- 声线 -->
     <section v-if="provider.category === 'tts'" class="panel">
       <div class="panel-head">
@@ -497,6 +602,10 @@ function remove() {
       </div>
       <p class="panel-note">列表里没有想要的音色时，可以输入服务商提供的音色 ID，合成语音时会使用它。</p>
 
+      <p v-if="provider.switchVoice" class="panel-note">
+        点击声线后服务端会马上切换。切换时要重新加载模型，期间的语音会排队等待。
+      </p>
+
       <template v-if="voices.length > 0">
         <div v-if="voices.length > SEARCH_THRESHOLD" class="search-box">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -513,7 +622,12 @@ function remove() {
             role="button"
             tabindex="0"
             class="option-card voice-card"
-            :class="{ selected: voice.id === provider.selectedVoiceId }"
+            :class="{
+              selected: voice.id === provider.selectedVoiceId,
+              switching: voice.id === voiceSwitchState?.switchingTo,
+              locked: !!voiceSwitchState?.switchingTo,
+            }"
+            :aria-disabled="!!voiceSwitchState?.switchingTo"
             :title="voice.id"
             @click="selectVoice(voice)"
             @keydown.enter.prevent="selectVoice(voice)"
@@ -524,7 +638,8 @@ function remove() {
             </span>
             <span class="option-text">
               <span class="option-name">{{ voice.name }}</span>
-              <span v-if="voice.description" class="option-meta">{{ voice.description }}</span>
+              <span v-if="voice.id === voiceSwitchState?.switchingTo" class="option-meta">正在切换…</span>
+              <span v-else-if="voice.description" class="option-meta">{{ voice.description }}</span>
               <span v-else-if="voice.id !== voice.name" class="option-meta mono">{{ voice.id }}</span>
               <RatingStars
                 class="option-rating"
@@ -563,9 +678,9 @@ function remove() {
         <p v-if="filteredVoices.length === 0" class="empty-hint">没有匹配的声线</p>
       </template>
 
-      <p v-else class="empty-state">
-        {{ provider.uploadVoice ? '暂无声线，可以在上方手动输入音色 ID，或在下方上传参考音频创建音色。' : '暂无可用声线，可以在上方手动输入音色 ID。' }}
-      </p>
+      <p v-else class="empty-state">{{ emptyVoicesHint }}</p>
+
+      <p v-if="voiceSwitchState?.error" class="message error">{{ voiceSwitchState.error }}</p>
 
       <p v-if="deleteMessage" ref="deleteMessageEl" class="message" :class="deleteMessage.type">
         {{ deleteMessage.text }}
@@ -607,12 +722,16 @@ function remove() {
         </span>
         <span v-else class="dropzone-text">
           <span class="dropzone-title">点击选择或拖入参考音频</span>
-          <span class="dropzone-sub">支持常见音频格式，建议 3~10 秒的清晰人声</span>
+          <span class="dropzone-sub">{{ voiceUploadHints.audio }}</span>
         </span>
       </label>
 
+      <div v-if="voiceUploadHints.transcript" class="field-row">
+        <input v-model="voiceTranscript" type="text" :placeholder="voiceUploadHints.transcript" />
+      </div>
+
       <div class="field-row">
-        <input v-model="voiceName" type="text" placeholder="音色名称" />
+        <input v-model="voiceName" type="text" :placeholder="voiceUploadHints.name" />
         <button class="action-button primary" type="button" :disabled="!canUploadVoice" @click="uploadVoice">
           {{ uploadingVoice ? '上传中...' : '上传' }}
         </button>
@@ -622,6 +741,9 @@ function remove() {
         {{ voiceMessage.text }}
       </p>
     </section>
+
+    <!-- 导入音色；换到别的 provider 时重新填写 -->
+    <VoiceImportForm v-if="provider.importVoice" :key="provider.id" :provider-id="provider.id" />
 
     <footer class="detail-actions">
       <button class="action-button danger" :disabled="isDefault" @click="remove">删除</button>

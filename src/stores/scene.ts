@@ -32,6 +32,8 @@ export const useSceneStore = defineStore('scene', () => {
   const showSubtitle = useLocalStorage('settings/scene/showSubtitle', true)
   // 桌宠说完后，字幕再保留多少秒后自动隐藏
   const subtitleHideDelay = useLocalStorage('settings/scene/subtitleHideDelay', 5)
+  // 字幕一直显示、不自动隐藏（此时 subtitleHideDelay 不起作用）
+  const subtitleNeverHide = useLocalStorage('settings/scene/subtitleNeverHide', false)
 
   // 显示 / 隐藏桌宠窗口的全局快捷键，效果与托盘菜单的「显示 / 隐藏」相同（窗口隐藏时也能用）
   const toggleShortcut = useLocalStorage('settings/scene/toggleShortcut', DEFAULT_TOGGLE_SHORTCUT)
@@ -68,6 +70,7 @@ export const useSceneStore = defineStore('scene', () => {
     motionVolume.value = 1
     showSubtitle.value = true
     subtitleHideDelay.value = 5
+    subtitleNeverHide.value = false
     toggleShortcut.value = DEFAULT_TOGGLE_SHORTCUT
     chatPanelSize.value = { ...DEFAULT_CHAT_PANEL_SIZE }
     taskPanelSize.value = { ...DEFAULT_TASK_PANEL_SIZE }
@@ -81,6 +84,7 @@ export const useSceneStore = defineStore('scene', () => {
     motionVolume,
     showSubtitle,
     subtitleHideDelay,
+    subtitleNeverHide,
     toggleShortcut,
     toggleShortcutError,
     chatPanelSize,

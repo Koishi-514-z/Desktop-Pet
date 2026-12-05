@@ -1,6 +1,30 @@
+import type { Skill } from '@/agent/types'
 import { describe, expect, it } from 'vitest'
 import { COMPLEX_MAX_STEPS, DEFAULT_MAX_STEPS, stepBudget } from '@/agent/executor'
-import { parseRouteDecision } from '@/agent/router'
+import { buildRouterPrompt } from '@/agent/prompts'
+import { parseRouteDecision, withRequestedSkills } from '@/agent/router'
+
+describe('用户指定的技能', () => {
+  const web = { id: 'web', name: '网页搜索', description: '', instructions: '', tools: {} } as Skill
+  const office = { id: 'office', name: 'Office 文档', description: '', instructions: '', tools: {} } as Skill
+
+  it('一定是任务，选出的技能中一定包含它们；意图识别选出的其他技能、步骤与复杂程度保留', () => {
+    const decision = parseRouteDecision('{"task": true, "complex": true, "steps": ["搜索", "写成 Word"], "skills": ["office", "web"], "reason": "搜完写文档"}', true)
+    expect(withRequestedSkills(decision, [web])).toEqual({
+      task: true, complex: true, steps: ['搜索', '写成 Word'], skills: ['web', 'office'], reason: '搜完写文档', requested: ['web'],
+    })
+    // 判断成闲聊时以用户的指定为准
+    expect(withRequestedSkills({ task: false, reason: '闲聊' }, [web, office])).toEqual({ task: true, reason: '闲聊', skills: ['web', 'office'], requested: ['web', 'office'] })
+    // 没有指定时原样返回
+    expect(withRequestedSkills(decision, [])).toBe(decision)
+  })
+
+  it('意图识别的提示中，在用户的最新消息后面说明指定的技能必须执行', () => {
+    const prompt = buildRouterPrompt([{ role: 'user', content: 'Vue 3.6' }], [web])
+    expect(prompt.endsWith('# 用户指定的技能\n用户在输入框旁指定了「网页搜索」（web），这些技能必须执行：这条消息是任务，skills 中一定要包含 web，拆出的步骤要用到它们；完成请求还需要其他技能时也一并列出。')).toBe(true)
+    expect(buildRouterPrompt([{ role: 'user', content: 'Vue 3.6' }])).not.toContain('用户指定的技能')
+  })
+})
 
 describe('意图识别结果', () => {
   it('只区分闲聊与任务，并读出任务是否复杂', () => {

@@ -14,7 +14,9 @@ mod diagnostics;
 mod files;
 mod knowledge;
 mod memory;
+mod ocr;
 mod screen;
+mod ui_elements;
 
 const MAIN_WINDOW: &str = "main";
 
@@ -151,6 +153,7 @@ pub fn run() {
       capture::take_screenshot,
       screen::get_target_window,
       screen::capture_window,
+      screen::inspect_window,
       activity::activity_snapshot,
       apps::apps_list_windows,
       apps::apps_list_installed,

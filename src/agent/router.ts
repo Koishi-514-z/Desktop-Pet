@@ -51,22 +51,37 @@ interface RouterOptions {
   model: LanguageModel
   messages: ModelMessage[]
   skills: Skill[]
+  /** 用户在输入框旁指定的技能：必须执行 */
+  requested?: Skill[]
   abortSignal?: AbortSignal
 }
 
-/** 阶段一：意图识别。只判断用户的最新消息是普通闲聊，还是需要借助技能完成的任务 */
+/**
+ * 用户指定了技能时：一定是任务，选出的技能中一定包含它们；意图识别选出的其他技能、拆出的步骤与复杂程度照常保留。
+ * 意图识别判断为闲聊、或者漏选了指定的技能时，以用户的指定为准
+ */
+export function withRequestedSkills(decision: RouteDecision, requested: Skill[]): RouteDecision {
+  if (requested.length === 0) return decision
+  const ids = requested.map((skill) => skill.id)
+  return { ...decision, task: true, skills: [...new Set([...ids, ...(decision.skills ?? [])])], requested: ids }
+}
+
+/**
+ * 阶段一：意图识别。判断用户的最新消息是普通闲聊，还是需要借助技能完成的任务；是任务时拆出步骤、选出技能。
+ * 用户指定了技能时，提示中说明这些技能必须执行，结果中也一定包含它们（见 withRequestedSkills）
+ */
 export async function routeIntent(options: RouterOptions): Promise<RouteDecision> {
-  const { model, messages, skills, abortSignal } = options
+  const { model, messages, skills, requested = [], abortSignal } = options
   if (skills.length === 0) return { task: false, reason: '没有可用的技能' }
 
   const { text } = await generateText({
     model,
     system: buildRouterSystemPrompt(skills),
-    prompt: buildRouterPrompt(recentMessages(messages, ROUTER_CONTEXT_SIZE)),
+    prompt: buildRouterPrompt(recentMessages(messages, ROUTER_CONTEXT_SIZE), requested),
     temperature: 0,
     abortSignal,
   })
-  return parseRouteDecision(text, true)
+  return withRequestedSkills(parseRouteDecision(text, true), requested)
 }
 
 /**

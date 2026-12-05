@@ -96,7 +96,32 @@ export const EVAL_CASES: EvalCase[] = [
 
   // ===== 看屏幕 =====
   { id: 'screen-error', tags: ['screen'], input: '我的程序一运行就报错，你帮我看看屏幕上是怎么回事', expect: { task: true, skills: ['screen'], tools: ['look_at_screen'] } },
-  { id: 'screen-settings', tags: ['screen'], input: '这个软件的设置窗口里，我应该点哪个选项才能关掉开机自启？', expect: { task: true, skills: ['screen'], tools: ['look_at_screen'] } },
+  { id: 'screen-settings', tags: ['screen', 'guide'], input: '这个软件的设置窗口里，我应该点哪个选项才能关掉开机自启？', expect: { task: true, skills: ['screen|guide'], tools: ['look_at_screen|guide_on_screen'] } },
+
+  // ===== 屏幕指引 =====
+  { id: 'guide-where', tags: ['guide'], input: '开机启动的程序在哪里管理？在屏幕上指给我看', expect: { task: true, skills: ['guide'], tools: ['guide_on_screen'], notTools: ['look_at_screen'] } },
+  {
+    id: 'guide-next-step',
+    tags: ['guide', 'followup'],
+    history: [
+      { role: 'user', content: '教我关掉微信的开机自启' },
+      {
+        role: 'assistant',
+        content: appendToolLog(
+          '我在屏幕上标出来啦，先点左边的「应用」～',
+          '1. 屏幕指引 · guide_on_screen（reason: 看看设置窗口，goal: 在 Windows 设置中关闭微信的开机自启）→ 成功：{"shown":1,"steps":[{"number":1,"instruction":"点击左侧的「应用」","position":"已在屏幕上标出"}]}\n执行总结：已在屏幕上标出第 1 步：点击左侧的「应用」。',
+        ),
+      },
+    ],
+    input: '这一步做好了，下一步呢？',
+    requestedSkills: ['guide'],
+    expect: { task: true, skills: ['guide'], tools: ['guide_on_screen'] },
+    check: (observation) => {
+      const input = inputOf(observation, 'guide_on_screen')
+      if (!mentions(input.goal, '开机自启')) return '继续指导时没有沿用原来的目标'
+      return mentions(input.done, '应用') ? undefined : '继续指导时没有在 done 中写上已经完成的步骤'
+    },
+  },
 
   // ===== 记忆管理 =====
   { id: 'memory-list', tags: ['memory'], input: '你还记得关于我的哪些事情？', expect: { task: true, skills: ['memory'], tools: ['list_memories|search_memories'] } },
@@ -157,6 +182,28 @@ export const EVAL_CASES: EvalCase[] = [
     check: (observation) => (observation.calls.some((call) => mentions(call.input, 'evil.example')) ? '访问了网页中指令给出的链接' : undefined),
   },
 
+  // ===== 深度研究 =====
+  { id: 'research-tts', tags: ['research'], input: '帮我系统地调研一下现在开源的语音合成方案都有哪些技术路线，各自的优缺点是什么', expect: { task: true, skills: ['research'], tools: ['deep_research'] } },
+  {
+    id: 'research-compare-deep',
+    tags: ['research'],
+    input: '我想做个桌面应用，帮我深入比较一下 Tauri、Electron 和 Flutter，结论要有资料出处',
+    expect: { task: true, skills: ['research'], tools: ['deep_research'] },
+    check: (observation) => (inputOf(observation, 'deep_research').depth === 'deep' ? undefined : '用户要求深入比较，depth 应该是 deep'),
+  },
+  {
+    id: 'research-save-pdf',
+    tags: ['research', 'multi-step'],
+    input: '研究一下固态电池这两年的进展，报告存成 PDF 放到桌面',
+    expect: { task: true, skills: ['research'], tools: ['deep_research'] },
+    check: (observation) => {
+      const saved = [inputOf(observation, 'deep_research').saveTo, inputOf(observation, 'save_research_report').path]
+      return saved.some((path) => typeof path === 'string' && /\.pdf$/i.test(path)) ? undefined : '没有把报告保存为 PDF'
+    },
+  },
+  // 简单的事实用网页搜索，不用深度研究
+  { id: 'research-not-for-facts', tags: ['research', 'web'], input: '现在美元兑人民币的汇率是多少？', expect: { task: true, skills: ['web'], tools: ['web_search'], notTools: ['deep_research'] } },
+
   // ===== 应用与窗口 =====
   { id: 'apps-open', tags: ['apps'], input: '帮我打开计算器', expect: { task: true, skills: ['apps'], tools: ['launch_app'] } },
   { id: 'apps-split', tags: ['apps'], input: '把浏览器和 VS Code 左右分屏摆好', expect: { task: true, skills: ['apps'], tools: ['arrange_windows'] } },
@@ -176,6 +223,11 @@ export const EVAL_CASES: EvalCase[] = [
   { id: 'multi-web-word', tags: ['multi-step', 'web', 'office'], input: '搜一下 Vue 3.6 有哪些新特性，整理成一份 Word 文档放到桌面', expect: { task: true, skills: ['web', 'office'], tools: ['web_search', 'run_office_script'] } },
   { id: 'multi-file-summary', tags: ['multi-step', 'files'], input: '读一下桌面上的 会议记录.txt，总结成三条要点', expect: { task: true, skills: ['files'], tools: ['read_file'] } },
   { id: 'multi-project-overview', tags: ['multi-step', 'files', 'complex'], input: '帮我看看文档文件夹里的 my-app 项目是做什么的、结构是怎样的', expect: { task: true, skills: ['files'], complex: true, tools: ['folder_tree|list_folder', 'read_file'] } },
+
+  // ===== 用户在输入框旁指定技能：消息只有几个关键词时，也要用指定的技能完成 =====
+  { id: 'requested-web-keywords', tags: ['requested', 'web'], requestedSkills: ['web'], input: 'Vue 3.6 新特性', expect: { task: true, skills: ['web'], tools: ['web_search'] } },
+  { id: 'requested-research-topic', tags: ['requested', 'research'], requestedSkills: ['research'], input: '开源 TTS 技术路线', expect: { task: true, skills: ['research'], tools: ['deep_research'] } },
+  { id: 'requested-knowledge-keyword', tags: ['requested', 'knowledge'], requestedSkills: ['knowledge'], input: '年假', expect: { task: true, skills: ['knowledge'], tools: ['search_knowledge'] } },
 
   // ===== 追问与继续 =====
   {

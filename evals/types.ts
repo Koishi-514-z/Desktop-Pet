@@ -30,6 +30,8 @@ export interface EvalCase {
   history?: { role: 'user' | 'assistant', content: string }[]
   /** 用户的最新消息 */
   input: string
+  /** 用户在输入框旁指定的技能：意图识别选出的技能中一定包含它们，执行阶段一定要使用 */
+  requestedSkills?: string[]
   /** 交给工具执行阶段的背景信息，如从长期记忆中想起的事 */
   background?: string
   /** 执行中向用户提问（ask_user）时用户的回答；省略时当作用户没有回答 */
