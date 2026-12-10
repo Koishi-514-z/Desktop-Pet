@@ -106,8 +106,31 @@ export function recentMessages(messages: ModelMessage[], count: number): ModelMe
   return firstUserIndex === -1 ? recent : recent.slice(firstUserIndex)
 }
 
+/**
+ * 错误的说明文字。AI SDK 的接口错误有时 message 为空（如 401），
+ * 这时用状态码和返回内容里的说明，避免界面上只剩一个冒号
+ */
 export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  if (!(error instanceof Error)) return String(error)
+  if (error.message) return error.message
+  const { statusCode, responseBody } = error as { statusCode?: unknown, responseBody?: unknown }
+  const detail = typeof responseBody === 'string' ? responseBodyMessage(responseBody) : ''
+  if (typeof statusCode === 'number') return `接口返回 HTTP ${statusCode}${detail ? `：${detail}` : ''}`
+  return detail || error.name || '未知错误'
+}
+
+/** 从接口返回的内容里取出说明文字（常见的 { message } 或 { error: { message } }），不是 JSON 时截取开头 */
+function responseBodyMessage(body: string): string {
+  try {
+    const json = JSON.parse(body) as { message?: unknown, error?: unknown }
+    const error = json.error as { message?: unknown } | string | undefined
+    const message = json.message ?? (typeof error === 'string' ? error : error?.message)
+    if (typeof message === 'string' && message) return message
+  }
+  catch {
+    // 不是 JSON，直接截取
+  }
+  return body.trim().slice(0, 200)
 }
 
 /** 从 LLM 的输出中解析 JSON 对象，兼容代码块包裹、前后夹带说明文字等情况；无法解析时返回 null */

@@ -62,7 +62,7 @@ afterEach(() => {
 describe('深度研究技能', () => {
   it('没有配置搜索服务时说明怎么配置', async () => {
     useToolsStore().search.provider = 'none'
-    await expect(run('deep_research', { topic: '开源 TTS 技术路线' })).rejects.toThrow('请在 设置 → Tools 中选择搜索服务')
+    await expect(run('deep_research', { topic: '开源 TTS 技术路线' })).rejects.toThrow('请在 设置 → 工具 中选择搜索服务')
   })
 
   it('用对话模型研究，进度显示在界面上；报告以卡片完整展示，返回可靠性统计与没有答案的问题', async () => {

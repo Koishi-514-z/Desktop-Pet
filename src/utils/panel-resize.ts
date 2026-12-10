@@ -60,7 +60,7 @@ export function resizePanel(start: PanelRect, edge: ResizeEdge, dx: number, dy: 
 // 面板与窗口边缘至少保持的距离（与面板 CSS 中的 max-width / max-height 一致）
 export const PANEL_MARGIN = 16
 
-// 右下角那一列悬浮按钮（待办、设置、对话）占的位置：面板默认摆放、恢复默认尺寸时让出来
+// 悬浮球默认停在右边靠下（可以拖到别处）：面板默认摆放、恢复默认尺寸时让出右边这一条
 export const FLOATING_BUTTONS_GAP = { right: 88, bottom: 24 }
 
 /** 当前窗口（视口）的大小 */

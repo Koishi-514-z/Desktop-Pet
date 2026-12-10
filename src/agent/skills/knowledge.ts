@@ -94,7 +94,7 @@ export const knowledgeSkill: Skill = {
         const store = useKnowledgeStore()
         await store.ensureLoaded()
         if (store.documents.length === 0) {
-          return { found: 0, message: '知识库中还没有文档：可以在 设置 → Knowledge 中拖入文档，或者告诉我授权文件夹中文件的路径' }
+          return { found: 0, message: '知识库中还没有文档：可以在 设置 → 知识库 中拖入文档，或者告诉我授权文件夹中文件的路径' }
         }
         const scope = documents?.length ? findDocuments(store.documents, documents) : []
         if (documents?.length && scope.length === 0) {
@@ -165,7 +165,7 @@ export const knowledgeSkill: Skill = {
         return {
           added: added.length,
           files: summarizeOutcomes(outcomes),
-          ...(added.length && !store.resolveEmbedding() ? { note: '没有配置 Embedding 模型，只能按关键词检索（可以在 设置 → Knowledge 中配置）' } : {}),
+          ...(added.length && !store.resolveEmbedding() ? { note: '没有配置 Embedding 模型，只能按关键词检索（可以在 设置 → 知识库 中配置）' } : {}),
           ...(added.length && !indexed ? { note: '向量还在后台生成，完成前先按关键词检索' } : {}),
           display,
         }

@@ -8,7 +8,7 @@ import { errorMessage } from '@/agent/utils'
 import { analyzeTranscript, listenToAudio } from '@/audio/analyze'
 import { clipWav, decodeAudio, formatTranscript, MAX_DURATION_SECONDS, SAMPLE_RATE, transcribeSamples } from '@/audio/transcribe'
 import { readFileBytes } from '@/files/api'
-import { useAgentStore } from '@/stores/agent'
+import { useModelsStore } from '@/stores/models'
 import { useToolsStore } from '@/stores/tools'
 import { useTranscriptionStore } from '@/stores/transcription'
 import { addAudio, AUDIO_SKILL_ID, findLatestAudioIds, formatDuration, loadAudio, MAX_AUDIO_BYTES, saveTranscript } from '@/utils/audios'
@@ -91,7 +91,7 @@ export const audioSkill: Skill = {
   - 关于说话内容的总结、会议纪要、提问用 analyze_speech（task 分别为 summary、minutes、question，用户的具体问题或要求填入 question）；它会自动转录，不需要先调用 transcribe_audio；
   - 关于声音本身的问题（音乐的风格与情绪、背景里有什么声音、说话人的语气情绪、有几个人在说话、录音质量）用 listen_to_audio，只会听开头 ${LISTEN_MAX_SECONDS / 60} 分钟。
 - 用户只发送了音频、没有说明要做什么时：是说话的录音就用 analyze_speech 总结（task 为 summary），转不出文字时再用 listen_to_audio 听听是什么声音。
-- 转录需要先配置语音识别服务（设置 → Provider）；listen_to_audio 需要能接收音频的模型（如 Gemini、gpt-4o-audio、Qwen-Omni），可以在 设置 → Skills 中为音频理解单独选择。出错时把原因如实告诉用户。
+- 转录需要先配置语音识别服务（设置 → 服务商）；listen_to_audio 需要能接收音频的模型（如 Gemini、gpt-4o-audio、Qwen-Omni），可以在 设置 → 模型 中为音频理解单独选择。出错时把原因如实告诉用户。
 - 同一个音频转录一次后会保存结果，之后的追问不会重新转录。
 - 对话中没有音频、用户也没有给出路径时，不要调用工具，说明需要先发送音频文件。
 - 工具结果会以卡片形式完整展示给用户，总结时简单概括结果即可，不需要复述全文。`,
@@ -158,7 +158,7 @@ export const audioSkill: Skill = {
         if (seconds * SAMPLE_RATE < SAMPLE_RATE / 10) throw new Error('音频是空的')
 
         context.setStatus?.('正在听…')
-        const model = useAgentStore().resolveAudioModel() ?? context.model
+        const model = useModelsStore().resolveModel('audio') ?? context.model
         let output: string
         try {
           output = await listenToAudio({
@@ -171,7 +171,7 @@ export const audioSkill: Skill = {
         }
         catch (error) {
           if (context.abortSignal?.aborted) throw error
-          throw new Error(`${errorMessage(error)}（如果当前模型不能接收音频，请在 设置 → Skills 中为音频理解选择一个能听音频的模型，如 Gemini、gpt-4o-audio、Qwen-Omni）`)
+          throw new Error(`${errorMessage(error)}（如果当前模型不能接收音频，请在 设置 → 模型 中为音频理解选择一个能听音频的模型，如 Gemini、gpt-4o-audio、Qwen-Omni）`)
         }
         if (!output) throw new Error('模型没有返回任何内容')
         const display: ToolDisplay = { title: `声音分析：${audio.name}`, content: output, format: 'text' }

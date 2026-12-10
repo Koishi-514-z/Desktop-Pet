@@ -2,6 +2,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useLocalStorage } from '@vueuse/core'
 import { expressionTags, motionKey, motionTags } from '@/live2d/tags'
+import type { AtomicMotionName, AtomicMotionOptions } from '@/live2d/atomic-motions'
 import { randInt } from '@/utils/math'
 
 export interface Live2dMotion {
@@ -150,7 +151,13 @@ export const useLive2dStore = defineStore('live2d', () => {
   })
 
   const currentMotion = ref<{ group: string, index: number }>({ group: 'Idle', index: 0 })
+  // 最近一次请求停止的动作：正在播放（或加载）的是它时，由界面上的模型换成待机动作
+  const motionStop = ref<{ group: string, index: number }>()
   const currentExpression = ref<{ name: string }>(defaultExpression.value)
+  // 最近一次请求播放的原子动作（见 live2d/atomic-motions.ts），由界面上的模型侦听后播放
+  const currentAtomicMotion = ref<{ name: AtomicMotionName } & AtomicMotionOptions>()
+  // 最近一次请求停止的原子动作（name 为空表示全部），同样由界面上的模型侦听
+  const atomicMotionStop = ref<{ name?: AtomicMotionName }>()
 
   // ===== 全局可配置选项 =====
 
@@ -167,6 +174,13 @@ export const useLive2dStore = defineStore('live2d', () => {
   // lipSyncGain 为音量放大倍数
   const useLipSync = useLocalStorage('settings/live2d/useLipSync', true)
   const lipSyncGain = useLocalStorage('settings/live2d/lipSyncGain', 3)
+
+  // 说话时的动作：按回复中的动作标签（如 {nod}）做动作，motionIntensity 为这些动作的强度倍数。
+  // motionDucking：做原子动作（包括等待回复时的思考）时，把呼吸、视线跟随、待机动作带来的头部与身体晃动压低多少（0~1），
+  // 背景安静下来，动作才显眼
+  const useMotionTags = useLocalStorage('settings/live2d/useMotionTags', true)
+  const motionIntensity = useLocalStorage('settings/live2d/motionIntensity', 1.5)
+  const motionDucking = useLocalStorage('settings/live2d/motionDucking', 0.8)
 
   // 鼠标交互：拖拽移动模型 / 滚轮缩放模型 / 点击触发动作组
   // scrollScaleStep 为每次滚轮缩放的步长，minScale/maxScale 为缩放范围限制
@@ -245,6 +259,23 @@ export const useLive2dStore = defineStore('live2d', () => {
     currentMotion.value = { group, index }
   }
 
+  // 播放原子动作（点头等），所有模型通用。options 可指定强度与播放时间。
+  // 每次都换成新的对象，连续播放同一个动作时界面上的模型也一定会收到变化
+  function playAtomicMotion(name: AtomicMotionName, options: AtomicMotionOptions = {}) {
+    currentAtomicMotion.value = { ...options, name }
+  }
+
+  // 停止原子动作（不指定名称时停止全部），从当前姿态平滑恢复。没有在播放时什么也不做
+  function stopAtomicMotion(name?: AtomicMotionName) {
+    atomicMotionStop.value = { name }
+  }
+
+  // 停止指定的动作，平滑地回到待机动作；它已经播完、或者正在播放的是别的动作时什么也不做。
+  // 每次都换成新的对象，连续停止同一个动作时界面上的模型也一定会收到
+  function stopMotion(motion: { group: string, index: number }) {
+    motionStop.value = { group: motion.group, index: motion.index }
+  }
+
   // 随机做一个动作（不含待机动作）。模型没有别的动作时什么也不做
   function playRandomMotion() {
     const motions = availableMotions.value.filter((motion) => !/^idle$/i.test(motion.group))
@@ -264,7 +295,7 @@ export const useLive2dStore = defineStore('live2d', () => {
     return true
   }
 
-  // 播放指定表情。非默认的表情在 duration（毫秒，默认约半分钟）后自动切回 defaultExpression，
+  // 播放指定表情。非默认的表情在 duration（毫秒，默认约半分钟；为 0 时不自动切回）后自动切回 defaultExpression，
   // 期间切换到别的表情时重新计时。每次都换成新的对象，确保界面上的模型一定会收到变化
   function playExpression(name: string, duration = EXPRESSION_REVERT_MS) {
     if (expressionTimer) {
@@ -305,6 +336,7 @@ export const useLive2dStore = defineStore('live2d', () => {
 
     const randomIndex = randInt(0, expressions.length - 1)
     playExpression(expressions[randomIndex]!.name, duration)
+    console.log('playExpressionByTag', expressions[randomIndex]!.name)
     return true
   }
 
@@ -341,6 +373,17 @@ export const useLive2dStore = defineStore('live2d', () => {
     playExpression(defaultExpression.value.name, duration)
   }
 
+  // 当前不是默认表情时，过 ms 毫秒再切回默认表情（重新计时，表情本身不变）；已经是默认表情时什么也不做。
+  // 用于说完话后让表情再停留一会儿：最后一句话里的情绪标签可能刚换上表情，马上切回去就看不到了
+  function revertExpressionAfter(ms: number) {
+    if (currentExpression.value.name === defaultExpression.value.name) return
+    clearTimeout(expressionTimer)
+    expressionTimer = setTimeout(() => {
+      expressionTimer = undefined
+      currentExpression.value = { name: defaultExpression.value.name }
+    }, ms)
+  }
+
   function resetGlobalOptionsToDefault() {
     useFocus.value = true
     eyeFocusTimeout.value = 10000
@@ -349,6 +392,9 @@ export const useLive2dStore = defineStore('live2d', () => {
     focusLerpFactorMouse.value = 0.02
     useLipSync.value = true
     lipSyncGain.value = 3
+    useMotionTags.value = true
+    motionIntensity.value = 1.5
+    motionDucking.value = 0.8
     useDrag.value = true
     useScroll.value = true
     scrollScaleStep.value = 0.01
@@ -385,7 +431,10 @@ export const useLive2dStore = defineStore('live2d', () => {
     availableExpressions,
     motionMaps,
     currentMotion,
+    motionStop,
     currentExpression,
+    currentAtomicMotion,
+    atomicMotionStop,
 
     useFocus,
     eyeFocusTimeout,
@@ -394,6 +443,9 @@ export const useLive2dStore = defineStore('live2d', () => {
     focusLerpFactorMouse,
     useLipSync,
     lipSyncGain,
+    useMotionTags,
+    motionIntensity,
+    motionDucking,
     useDrag,
     useScroll,
     scrollScaleStep,
@@ -408,8 +460,11 @@ export const useLive2dStore = defineStore('live2d', () => {
     switchModel,
 
     playMotion,
+    stopMotion,
     playRandomMotion,
     playMotionByTag,
+    playAtomicMotion,
+    stopAtomicMotion,
     playExpression,
     playExpressionByTag,
     setExpressionTags,
@@ -417,6 +472,7 @@ export const useLive2dStore = defineStore('live2d', () => {
     clearCustomTags,
     playRandomExpression,
     playDefaultExpression,
+    revertExpressionAfter,
     isDefaultModel,
     resetGlobalOptionsToDefault,
     resetAllToDefault,

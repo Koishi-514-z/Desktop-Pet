@@ -1,15 +1,22 @@
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UsageSetting from '@/components/settings/UsageSetting.vue'
+import { useProvidersStore } from '@/stores/providers'
 import { useUsageStore } from '@/stores/usage'
 
 describe('用量统计页面', () => {
   beforeEach(() => {
     localStorage.clear()
     setActivePinia(createPinia())
-    // providers store 中注册了 onMounted，在组件外创建时 Vue 会给出提示，这里不关心
+    // 在组件外先创建 providers store：在组件里创建时，挂载后会请求本地的语音服务，
+    // 测试结束后才打印出的连接失败会让 vitest 报错（在组件外创建时 Vue 给出的提示不关心）
     vi.spyOn(console, 'warn').mockImplementation(() => {})
+    useProvidersStore()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   it('按 Provider 列出每个模型的用量；填写价格后算出费用，没有价格的提示未设置', async () => {

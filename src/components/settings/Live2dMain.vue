@@ -9,13 +9,15 @@ const emit = defineEmits<{
 
 const live2dStore = useLive2dStore()
 
-type ToggleKey = 'useFocus' | 'useLipSync' | 'useDrag' | 'useScroll' | 'useHit'
+type ToggleKey = 'useFocus' | 'useLipSync' | 'useMotionTags' | 'useDrag' | 'useScroll' | 'useHit'
 type ParamKey =
   | 'eyeFocusTimeout'
   | 'eyeFocusSensitivity'
   | 'focusLerpFactorIdle'
   | 'focusLerpFactorMouse'
   | 'lipSyncGain'
+  | 'motionIntensity'
+  | 'motionDucking'
   | 'scrollScaleStep'
   | 'minScale'
   | 'maxScale'
@@ -60,6 +62,18 @@ const features: Feature[] = [
     icon: ['M3 10v4M7 7v10M11 4v16M15 7v10M19 10v4'],
     tone: 'pink',
     params: [{ key: 'lipSyncGain', label: '音量放大倍数', unit: '×', min: 0, step: 0.5 }],
+  },
+  {
+    key: 'useMotionTags',
+    title: '说话时的动作',
+    description: '说话时按回复中的动作标签点头、歪头、微笑等',
+    icon: ['M12 3a3 3 0 1 0 0 6 3 3 0 1 0 0-6z', 'M5 21l3-7 4 2 4-2 3 7', 'M8 14l-3-3M16 14l3-3'],
+    tone: 'coral',
+    params: [
+      { key: 'motionIntensity', label: '动作强度', unit: '×', min: 0, step: 0.1 },
+      // 做动作（包括等待回复时的思考）期间，压低呼吸、视线跟随带来的头部与身体晃动，动作更显眼
+      { key: 'motionDucking', label: '压低背景晃动', min: 0, max: 1, step: 0.1 },
+    ],
   },
   {
     key: 'useDrag',

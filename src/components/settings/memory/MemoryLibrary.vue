@@ -173,7 +173,7 @@ onMounted(load)
     </form>
 
     <span v-if="error" class="setting-desc warn">{{ error }}</span>
-    <p v-if="memories.length === 0" class="setting-desc">{{ showingArchived ? '没有已归档的记忆' : '还没有记忆' }}</p>
+    <p v-if="memories.length === 0" class="setting-empty">{{ showingArchived ? '没有已归档的记忆' : '还没有记忆' }}</p>
     <ul class="memories">
       <li v-for="memory in memories" :key="memory.id" class="memory">
         <span class="chip">{{ categoryLabel(memory.category) }}</span>

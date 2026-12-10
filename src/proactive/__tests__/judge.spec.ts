@@ -1,6 +1,6 @@
 import type { ActivityState } from '@/proactive/activity'
 import { describe, expect, it } from 'vitest'
-import { buildJudgeSystemPrompt, buildSpeakEvent, describeContext, parseDecision } from '@/proactive/judge'
+import { buildJudgePrompt, buildJudgeSystemPrompt, buildSpeakEvent, describeContext, parseDecision } from '@/proactive/judge'
 import { createState, triggerInfo } from '@/proactive/types'
 
 const MINUTE = 60_000
@@ -70,5 +70,15 @@ describe('判断要不要说', () => {
     expect(event).toContain('这是一次主动交互（自言自语）：有一会儿没说话了。')
     expect(event).toContain('你打算：感慨一下下午犯困')
     expect(event).toContain('这是自言自语，不是对用户说的话')
+  })
+})
+
+describe('桌宠此刻的状态', () => {
+  it('有角色状态时附在判断的内容后面，说明其中的「你」指桌宠；没有时不附上', () => {
+    const trigger = triggerInfo('lunch')
+    const withState = buildJudgePrompt(trigger, '到了午饭时间', '- 现在：12:00', '## 情绪\n你现在有点困', 'ATRI')
+    expect(withState).toBe(`# 时机\n${trigger.label}：到了午饭时间\n\n# 当前情况\n- 现在：12:00\n\n# ATRI此刻的状态\n（下面是写给ATRI自己的说明，其中的「你」指ATRI）\n\n## 情绪\n你现在有点困`)
+    expect(buildJudgePrompt(trigger, '到了午饭时间', '- 现在：12:00', '  ', 'ATRI')).not.toContain('此刻的状态')
+    expect(buildJudgeSystemPrompt('ATRI', [])).toContain('如果附有桌宠此刻的状态')
   })
 })

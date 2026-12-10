@@ -1,7 +1,9 @@
 import type { LanguageModel, ModelMessage } from 'ai'
 import type { AgentEvent, AgentResult, DirectToolCall, PermissionRequest, Skill, ToolDisplay, UserQuestion } from '@/agent'
 import type { AgentTrace } from '@/agent/trace'
+import type { CharacterScene, CharacterTurn } from '@/character/types'
 import type { RecalledMemory, RememberedMemory } from '@/memory/types'
+import type { CharacterReading } from '@/stores/character'
 import type { DueReminder } from '@/stores/reminders'
 import type { AudioRef } from '@/utils/audios'
 import type { ImageRef } from '@/utils/images'
@@ -16,15 +18,18 @@ import { imageMarkers, MAX_IMAGES } from '@/agent/skills/image'
 import { attachQuote, MAX_TEXT_LENGTH } from '@/agent/skills/selection'
 import { applyAgentEvent, createTrace, finishTrace, hasExecution, startReply } from '@/agent/trace'
 import { errorMessage, formatDateTime, truncate } from '@/agent/utils'
-import { stripEmotionTags } from '@/utils/emotion-tags'
+import { extractEmotionTags } from '@/utils/emotion-tags'
+import { stripReplyTags } from '@/utils/motion-tags'
 import { useIndexedDBStorage } from '@/composables/storage'
 import { useAgentStore } from '@/stores/agent'
+import { useCharacterStore } from '@/stores/character'
 import { useLanguageStore } from '@/stores/language'
 import { usePersonaStore } from '@/stores/persona'
 import { useProvidersStore } from '@/stores/providers'
 import { useRemindersStore } from '@/stores/reminders'
 import { useSceneStore } from '@/stores/scene'
 import { useMemoryStore } from '@/stores/memory'
+import { useModelsStore } from '@/stores/models'
 import { addHook } from '@/utils/hooks'
 import { audioMarkers, deleteAudios, MAX_AUDIOS } from '@/utils/audios'
 import type { DocumentRef } from '@/utils/documents'
@@ -38,9 +43,9 @@ import { MEMORY_SKILL_ID } from '@/agent/skills/memory'
 // 本地持久化的对话消息（结构子集，调用 AI SDK 时再断言为 ModelMessage）
 export interface ChatMessage {
   role: 'user' | 'assistant' | 'system'
-  // assistant 消息：去掉情绪标签后的文字，用于显示、复制、整理记忆等
+  // assistant 消息：去掉情绪标签、动作标签后的文字，用于显示、复制、整理记忆等
   content: string
-  // assistant 消息：模型输出的原文，带着情绪标签（如 [happy]、[short pause]）。
+  // assistant 消息：模型输出的原文，带着情绪标签（如 [happy]、[short pause]）与动作标签（如 {nod, smile}）。
   // 只在角色扮演阶段的对话历史中使用，让模型照着之前带标签的说法继续；以前的消息没有这个字段，用 content
   rawContent?: string
   // 不在界面上展示的消息，如触发桌宠主动说话的系统事件
@@ -139,6 +144,8 @@ const QUESTION_TIMEOUT = 5 * 60 * 1000
 const HISTORY_ATTACHMENT_LENGTH = 2000
 // 用第一条消息自动生成的会话标题的长度
 const SESSION_TITLE_LENGTH = 40
+// 更新角色状态时，附带的这一轮之前的对话条数
+const CHARACTER_HISTORY_SIZE = 6
 
 // 转换为请求 LLM 的消息：把划词内容、图片标记与已展示的结果卡片拼接到消息正文中。
 // 最近一次划词保留全文（追问时工具会从中读取原文），更早的则截断。
@@ -147,7 +154,7 @@ const SESSION_TITLE_LENGTH = 40
 // 以免模型模仿这种格式，把记录写进回复里
 /**
  * 会话消息 → 发给模型的消息。
- * withEmotionTags：桌宠之前的回复使用带情绪标签的原文（角色扮演阶段）；不带时用去掉标签的文字（意图识别、工具执行、检索记忆）
+ * withEmotionTags：桌宠之前的回复使用带情绪标签、动作标签的原文（角色扮演阶段）；不带时用去掉标签的文字（意图识别、工具执行、检索记忆）
  */
 function toModelMessages(messages: ChatMessage[], options: { withToolLogs?: boolean, withEmotionTags?: boolean } = {}): ModelMessage[] {
   let latestQuoteIndex = -1
@@ -225,6 +232,8 @@ export const useChatStore = defineStore('chat', () => {
   const agentStore = useAgentStore()
   const remindersStore = useRemindersStore()
   const memoryStore = useMemoryStore()
+  const characterStore = useCharacterStore()
+  const modelsStore = useModelsStore()
 
   function createSession(title = '新对话'): ChatSession {
     const now = Date.now()
@@ -511,7 +520,7 @@ export const useChatStore = defineStore('chat', () => {
 
     // 请求消息不包含下面新增的占位回复；系统提示词单独传入，以便附加技能执行结果
     const systemPrompt = session.messages.find((m) => m.role === 'system')?.content ?? personaStore.systemPrompt
-    // 角色扮演阶段的对话：桌宠之前的回复带着情绪标签，模型才会照着继续使用标签（否则对话一长，标签越用越少）。
+    // 角色扮演阶段的对话：桌宠之前的回复带着情绪标签与动作标签，模型才会照着继续使用标签（否则对话一长，标签越用越少）。
     // 会话很长时只带最近的部分（见 trimDialog），更早的事情由长期记忆负责
     const dialog = trimDialog(toModelMessages(session.messages, { withEmotionTags: true }))
     // 检索记忆用的对话不带标签（标签对语义检索只是干扰）
@@ -533,8 +542,20 @@ export const useChatStore = defineStore('chat', () => {
 
     let fullText = ''
     let isFirstChunk = true
+    // 回复前读到的角色状态与这一轮的场景，回复结束（或被打断）后用来更新角色状态
+    let character: CharacterReading | null = null
+    let scene: CharacterScene = turn.type === 'user' ? 'chat' : proactive ? 'proactive' : 'event'
+    let agentResult: AgentResult | null = null
     try {
+      // 角色回复用对话模型；意图识别、工具执行、识图可以各自单独指定模型（见 stores/models.ts），没有指定时也用对话模型
       const model = resolveLanguageModel(provider)
+      const executorModel = modelsStore.resolveModel('executor') ?? model
+
+      // 角色状态读取：与记忆检索、意图识别并行进行（上一轮的更新还没完成时会稍等一下）；读取失败不影响对话
+      const characterPromise = characterStore.read().catch((error) => {
+        console.warn('[chat] 读取角色状态失败：', error)
+        return null
+      })
 
       // 记忆读取：根据最新的用户消息检索相关的长期记忆，与意图识别并行进行；检索失败不影响对话。
       // 主动交互时根据事件说明检索，以便说起用户的近况、计划
@@ -546,16 +567,15 @@ export const useChatStore = defineStore('chat', () => {
         : Promise.resolve(null)
 
       // 阶段一、二：意图识别与工具执行，不需要技能时返回 null
-      let agentResult: AgentResult | null = null
       if (turn.type === 'user') {
         agentResult = await runAgent({
-          model,
+          model: executorModel,
           messages: agentDialog,
           // 相关记忆也提供给工具执行阶段，便于推断用户没有明说的参数（如所在城市）
           background: recallPromise.then((recalled) => recalled?.facts ?? ''),
-          visionModel: agentStore.resolveVisionModel(),
-          // 意图识别只区分闲聊与任务，用便宜快速的小模型
-          routerModel: agentStore.resolveRouterModel(),
+          visionModel: modelsStore.resolveModel('vision') ?? undefined,
+          // 意图识别只区分闲聊与任务，可以用便宜快速的小模型
+          routerModel: modelsStore.resolveModel('router') ?? undefined,
           skills: agentStore.activeSkills,
           directCall: turn.directCall,
           // 用户在输入框旁指定的技能：照常意图识别，但一定会用它们（也可以再用其他技能）
@@ -585,7 +605,7 @@ export const useChatStore = defineStore('chat', () => {
       }
       else if (proactive?.skills?.length) {
         agentResult = await runProactiveAgent({
-          model,
+          model: executorModel,
           messages: agentDialog,
           background: recallPromise.then((recalled) => recalled?.facts ?? ''),
           skills: proactive.skills,
@@ -613,12 +633,21 @@ export const useChatStore = defineStore('chat', () => {
         session.messages[assistantIndex]!.memories = recalled.memories.map(({ id, category, content, core }) => ({ id, category, content, core }))
       }
 
+      // 用户的请求用到了技能时，这一轮是在总结执行结果
+      if (turn.type === 'user' && agentResult) scene = 'task'
+      character = await untilAborted(characterPromise, signal)
+
       // 阶段三：以角色口吻润色执行结果（或直接闲聊）。系统提示词只有人设（加一段固定的说明），每轮都相同；
-      // 这一轮的参考信息——相关记忆、技能执行结果、回复语言——附在最新一条用户消息后面（不写进会话）。
+      // 这一轮的参考信息——角色此刻的状态、相关记忆、技能执行结果、回复语言——附在最新一条用户消息后面（不写进会话）。
       // 这样人设与之前的对话每轮都和上次的请求相同，服务商的提示词缓存才能命中（见 withTurnContext）。
       // 回复语言放在最后，改了设置马上生效，也不会被之前的对话用的语言带偏
       const system = [systemPrompt, TURN_CONTEXT_NOTE].join('\n\n')
-      const turnContext = [recalled?.prompt, agentResult && buildAgentContextPrompt(agentResult), languageStore.replyLanguagePrompt]
+      const turnContext = [
+        character?.describe(scene),
+        recalled?.prompt,
+        agentResult && buildAgentContextPrompt(agentResult),
+        languageStore.replyLanguagePrompt,
+      ]
         .filter(Boolean)
         .join('\n\n')
       const currentTrace = trace()
@@ -646,8 +675,8 @@ export const useChatStore = defineStore('chat', () => {
 
         fullText += delta
         const message = session.messages[assistantIndex]!
-        // 显示用的文字过滤掉情绪标签（以及末尾还没接收完整的半截标签）；带标签的原文另存一份，之后作为历史发给模型
-        message.content = stripEmotionTags(fullText, true)
+        // 显示用的文字过滤掉情绪标签与动作标签（以及末尾还没接收完整的半截标签）；带标签的原文另存一份，之后作为历史发给模型
+        message.content = stripReplyTags(fullText, true)
         message.rawContent = fullText
         session.updatedAt = Date.now()
         onChunkHooks.value.forEach(hook => hook(delta))
@@ -661,24 +690,30 @@ export const useChatStore = defineStore('chat', () => {
 
       console.warn('fullText', fullText)
 
+      // 角色状态更新：在后台用这一轮的结果更新角色状态（普通聊天、总结执行结果、主动交互、提醒都会更新）
+      updateCharacter({ session, assistantIndex, turn, scene, character, agentResult, rawReply: fullText, interrupted: false })
+
       // 记忆写入：在后台从这一轮对话中提取值得记住的信息，不阻塞下一轮对话。
       // 划词、截图工具栏上的按钮是一次性的操作，不需要整理记忆；
       // 用户在查看或要求忘掉记忆时也不整理，避免刚忘掉的事又被记回去
       const usedMemorySkill = agentResult?.skills.some((skill) => skill.id === MEMORY_SKILL_ID) ?? false
       if (turn.type === 'user' && !turn.directCall && !usedMemorySkill) {
-        rememberTurn(session, assistantIndex, model)
+        rememberTurn(session, assistantIndex)
       }
-      return stripEmotionTags(fullText).trim()
+      return stripReplyTags(fullText).trim()
     }
     catch (error) {
       const message = session.messages[assistantIndex]
       if (signal.aborted) {
         // 被打断不算出错，不提示：已经生成的文字保留并标记为被打断，什么都还没有时移除占位回复。
-        // 这一轮没有说完，也不整理记忆
+        // 这一轮没有说完，不整理记忆；已经说出了一部分时，被打断本身也会影响角色的状态，照常更新
         settleTrace(message, '已被打断')
+        if (fullText.trim()) {
+          updateCharacter({ session, assistantIndex, turn, scene, character, agentResult, rawReply: fullText, interrupted: true })
+        }
         if (!fullText && !message?.displays && !message?.trace) session.messages.splice(assistantIndex, 1)
         else if (message) message.interrupted = true
-        return stripEmotionTags(fullText).trim()
+        return stripReplyTags(fullText).trim()
       }
       settleTrace(message, errorMessage(error))
       // 未产生任何内容（文字、结果卡片与执行过程）时移除空的占位回复；
@@ -724,7 +759,9 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   // 整理这一轮对话的记忆，完成后在回复下方显示记住了哪些事
-  function rememberTurn(session: ChatSession, assistantIndex: number, model: LanguageModel) {
+  function rememberTurn(session: ChatSession, assistantIndex: number) {
+    const model = modelsStore.tryResolveModel('memoryExtract')
+    if (!model) return
     const assistantMessage = session.messages[assistantIndex]
     const dialog = toMemoryDialog(session.messages.slice(0, assistantIndex + 1))
     const batch = createBatchId('turn')
@@ -739,6 +776,39 @@ export const useChatStore = defineStore('chat', () => {
         assistantMessage.rememberedBatch = batch
       }
     })
+  }
+
+  // 用这一轮的结果更新角色状态（在后台进行，见 stores/character.ts）；回复前没有读到角色状态时不更新
+  function updateCharacter(options: {
+    session: ChatSession
+    assistantIndex: number
+    turn: Turn
+    scene: CharacterScene
+    character: CharacterReading | null
+    agentResult: AgentResult | null
+    rawReply: string
+    interrupted: boolean
+  }) {
+    const { session, assistantIndex, turn, scene, character, agentResult, rawReply, interrupted } = options
+    if (!character) return
+    // 用户说的话：附件只保留简短的说明（与整理记忆相同）；系统事件用事件的说明
+    const userMessage = session.messages[assistantIndex - 1]
+    const request = turn.type === 'user'
+      ? (userMessage && toMemoryDialog([userMessage])[0]?.content) || turn.content || '（发送了附件）'
+      : turn.content
+    const characterTurn: CharacterTurn = {
+      scene,
+      at: Date.now(),
+      request,
+      reply: stripReplyTags(rawReply).trim(),
+      rawReply,
+      emotionTags: extractEmotionTags(rawReply),
+      history: toMemoryDialog(session.messages.slice(0, assistantIndex - 1)).slice(-CHARACTER_HISTORY_SIZE),
+      skills: agentResult?.skills.map((skill) => skill.name) ?? [],
+      ...(turn.type === 'event' && turn.proactive ? { trigger: turn.proactive.label } : {}),
+      interrupted,
+    }
+    void characterStore.afterTurn(character, characterTurn, { model: modelsStore.tryResolveModel('characterAppraisal') })
   }
 
   // 撤销某条回复后记住的事情

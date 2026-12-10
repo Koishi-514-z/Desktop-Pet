@@ -2,13 +2,12 @@
 import type { Live2dModelForm } from './Live2dModelFields.vue'
 import type { TagEditorItem } from './Live2dTagEditor.vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { atomicMotionGroups } from '@/live2d/atomic-motions'
 import { autoTagExpressions } from '@/live2d/auto-tag'
 import { readModelResources } from '@/live2d/model-file'
 import { expressionTags, hasCustomExpressionTags, hasCustomMotionTags, motionKey, motionTags } from '@/live2d/tags'
-import { useAgentStore } from '@/stores/agent'
 import { useLive2dStore, type Live2dMotion } from '@/stores/live2d'
-import { useProvidersStore } from '@/stores/providers'
-import { resolveLanguageModel } from '@/utils/llm'
+import { useModelsStore } from '@/stores/models'
 import Live2dModelFields from './Live2dModelFields.vue'
 import Live2dTagEditor from './Live2dTagEditor.vue'
 
@@ -16,14 +15,15 @@ const props = defineProps<{ modelId: string }>()
 const emit = defineEmits<{ back: [] }>()
 
 const live2dStore = useLive2dStore()
-const agentStore = useAgentStore()
-const providersStore = useProvidersStore()
+const modelsStore = useModelsStore()
 
 const model = computed(() => live2dStore.getModelById(props.modelId))
 const isCurrent = computed(() => live2dStore.currentModelId === props.modelId)
 const canRemove = computed(
   () => live2dStore.models.length > 1 && !live2dStore.isDefaultModel(props.modelId),
 )
+
+const atomicMotionCount = atomicMotionGroups.reduce((sum, group) => sum + group.motions.length, 0)
 
 // 按动作组聚合，方便分组展示
 const motionGroups = computed(() => {
@@ -224,22 +224,23 @@ function previewMotion(key: string) {
 const autoTag = reactive({ running: false, status: '', result: '', error: '' })
 let autoTagController: AbortController | null = null
 
-// 图片理解技能使用的模型；没有单独设置时用对话模型（与 Agent 相同）
-function resolveVisionModel() {
-  const vision = agentStore.resolveVisionModel()
-  if (vision) return vision
-  const provider = providersStore.getCurrentLLMProvider()
-  return provider ? resolveLanguageModel(provider) : undefined
-}
 
 async function runAutoTag() {
   const m = model.value
   if (!m || autoTag.running) return
   const names = tagExpressions.value.map((expression) => expression.name)
   if (names.length === 0) return
-  const visionModel = resolveVisionModel()
+  // 识图使用的模型：可以单独指定，没有指定时用对话模型
+  let visionModel
+  try {
+    visionModel = modelsStore.resolveModel('vision')
+  }
+  catch (error) {
+    autoTag.error = error instanceof Error ? error.message : String(error)
+    return
+  }
   if (!visionModel) {
-    autoTag.error = '没有可用的模型：请先在 Provider 中配置对话模型，或在 Skills 中为图片理解选择一个能看图的模型'
+    autoTag.error = '没有可用的模型：请先在「服务商」页配置对话模型，或在「模型」页为识图选择一个能看图的模型'
     return
   }
 
@@ -270,7 +271,7 @@ async function runAutoTag() {
     if (result.failed.length) parts.push(`${result.failed.length} 个识别失败（${result.failed[0]!.error}）`)
     if (!stillHere()) return
     autoTag.result = `完成：${parts.join('，')}`
-    if (result.failed.length && !tagged) autoTag.error = '识别全部失败：如果模型不支持图片输入，请在 Skills 中为图片理解选择一个能看图的模型'
+    if (result.failed.length && !tagged) autoTag.error = '识别全部失败：如果模型不支持图片输入，请在「模型」页为识图选择一个能看图的模型'
   }
   catch (error) {
     if (!stillHere()) return
@@ -457,6 +458,34 @@ const tabs = computed(() => [
 
         <!-- 动作 -->
         <template v-else-if="activeTab === 'motions'">
+          <div class="motion-group atomic-motions">
+            <div class="motion-group-head">
+              <span class="motion-group-name">通用动作</span>
+              <span class="motion-group-line" />
+              <span class="motion-group-count">{{ atomicMotionCount }}</span>
+            </div>
+            <p class="resource-hint">
+              直接调整头部角度、眼睛开合等基本参数实现，所有模型通用（模型没有的参数不起作用），会叠加在当前动作之上，不同部位的动作可以同时播放。
+              {{ isCurrent ? '' : '把这个模型设为当前模型后，可以在桌面上预览' }}
+            </p>
+            <div v-for="group in atomicMotionGroups" :key="group.id" class="atomic-motion-category">
+              <span class="atomic-motion-category-name">{{ group.label }}</span>
+              <div class="atomic-motion-list">
+                <button
+                  v-for="motion in group.motions"
+                  :key="motion.name"
+                  type="button"
+                  class="text-button"
+                  :disabled="!isCurrent"
+                  :title="`在桌面上预览（${motion.name}）`"
+                  @click="live2dStore.playAtomicMotion(motion.name)"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
+                  {{ motion.label }}
+                </button>
+              </div>
+            </div>
+          </div>
           <div v-if="motionGroups.size > 0" class="motion-groups">
             <p class="resource-hint">
               桌宠说到某种情绪时，也会随机做一个带有这个标签的动作（动作需要手动打标签）。修改立即生效。

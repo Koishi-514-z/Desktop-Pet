@@ -1,3 +1,14 @@
+/* 设置面板：深色磨砂玻璃，与悬浮球同一套薄荷绿 → 天蓝 → 淡紫的配色 */
+
+svg {
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentcolor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+}
+
 /* 外框：位置与尺寸由组件设置（用户调整后的大小），窗口较小时自动收缩 */
 .settings-frame {
   position: fixed;
@@ -7,48 +18,155 @@
 }
 
 .settings-panel {
+  --brand-mint: #34d399;
+  --brand-sky: #38bdf8;
+  --brand-violet: #818cf8;
+  --line: rgb(255 255 255 / 7%);
+
   position: absolute;
   inset: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   color: #fff;
-  background: rgb(30 30 34 / 70%);
-  border-radius: 12px;
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 4px 24px rgb(0 0 0 / 40%);
+  background:
+    radial-gradient(70% 45% at 0% 0%, rgb(52 211 153 / 11%), transparent 70%),
+    radial-gradient(60% 50% at 100% 100%, rgb(129 140 248 / 10%), transparent 70%),
+    rgb(22 25 34 / 86%);
+  border: 1px solid rgb(255 255 255 / 10%);
+  border-radius: 18px;
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 7%),
+    0 24px 64px -16px rgb(0 0 0 / 60%),
+    0 8px 24px rgb(0 0 0 / 28%);
 }
+
+/* ===== 标题栏（按住拖动面板）===== */
 
 .panel-header {
   display: flex;
   flex-shrink: 0;
+  gap: 12px;
   align-items: center;
-  justify-content: space-between;
-  padding: 10px 14px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: move;
+  padding: 12px 12px 12px 14px;
+  cursor: grab;
   touch-action: none;
   -webkit-user-select: none;
   user-select: none;
-  background: rgb(0 0 0 / 20%);
-  border-bottom: 1px solid rgb(255 255 255 / 10%);
+  border-bottom: 1px solid var(--line);
+}
+
+.dragging .panel-header {
+  cursor: grabbing;
+}
+
+/* 左上角的标志：和悬浮球一样的渐变与星光 */
+.header-mark {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  color: #fff;
+  background:
+    radial-gradient(circle at 30% 22%, rgb(255 255 255 / 45%), transparent 46%),
+    linear-gradient(145deg, var(--brand-mint), var(--brand-sky) 52%, var(--brand-violet));
+  border-radius: 11px;
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 22%),
+    0 6px 16px -4px rgb(56 189 248 / 45%);
+}
+
+.header-mark svg {
+  width: 20px;
+  height: 20px;
+  fill: currentcolor;
+  stroke: none;
+  filter: drop-shadow(0 1px 2px rgb(15 23 42 / 30%));
+}
+
+.header-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  animation: header-in 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.header-title {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.header-crumb {
+  font-weight: 600;
+  color: rgb(255 255 255 / 50%);
+}
+
+.header-sep {
+  width: 13px;
+  height: 13px;
+  color: rgb(255 255 255 / 28%);
+  stroke-width: 2.4;
+}
+
+.header-desc {
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: rgb(255 255 255 / 48%);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .close-button {
-  padding: 0 4px;
-  font-size: 16px;
-  line-height: 1;
-  color: rgb(255 255 255 / 70%);
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: rgb(255 255 255 / 50%);
+  cursor: pointer;
   background: transparent;
   border: none;
-  cursor: pointer;
+  border-radius: 10px;
+  transition:
+    color 0.2s,
+    background 0.2s,
+    transform 0.15s;
+}
+
+.close-button svg {
+  width: 16px;
+  height: 16px;
 }
 
 .close-button:hover {
   color: #fff;
+  background: rgb(248 113 113 / 22%);
 }
+
+.close-button:active {
+  transform: scale(0.9);
+}
+
+.close-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgb(52 211 153 / 55%);
+}
+
+/* ===== 侧栏：按用途分组的页签 ===== */
 
 .settings-body {
   display: flex;
@@ -58,43 +176,194 @@
 
 .settings-tabs {
   display: flex;
-  flex: 0 0 100px;
+  flex: 0 0 128px;
   flex-direction: column;
-  gap: 4px;
-  padding: 8px 6px;
+  gap: 12px;
+  padding: 10px 8px 14px;
   overflow-y: auto;
-  background: rgb(0 0 0 / 15%);
-  border-right: 1px solid rgb(255 255 255 / 8%);
+  background: rgb(0 0 0 / 14%);
+  border-right: 1px solid var(--line);
+}
+
+.tab-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tab-group-title {
+  padding: 4px 10px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: rgb(255 255 255 / 32%);
+  white-space: nowrap;
 }
 
 .settings-tab {
-  padding: 8px 10px;
-  font-size: 12px;
+  position: relative;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  width: 100%;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgb(255 255 255 / 66%);
   text-align: left;
-  color: rgb(255 255 255 / 80%);
+  cursor: pointer;
   background: transparent;
   border: none;
-  border-radius: 6px;
-  cursor: pointer;
+  border-radius: 10px;
+  transition:
+    color 0.2s,
+    background 0.2s,
+    box-shadow 0.2s;
+}
+
+.tab-icon {
+  width: 16px;
+  height: 16px;
+  color: rgb(255 255 255 / 45%);
+  transition:
+    color 0.2s,
+    transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.tab-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .settings-tab:hover {
-  background: rgb(255 255 255 / 8%);
+  color: #fff;
+  background: rgb(255 255 255 / 6%);
+}
+
+.settings-tab:hover .tab-icon {
+  color: rgb(255 255 255 / 85%);
+  transform: scale(1.08);
 }
 
 .settings-tab.active {
+  font-weight: 600;
   color: #fff;
-  background: rgb(255 255 255 / 16%);
+  background: linear-gradient(90deg, rgb(52 211 153 / 18%), rgb(56 189 248 / 7%));
+  box-shadow: inset 0 0 0 1px rgb(52 211 153 / 16%);
 }
 
+.settings-tab.active .tab-icon {
+  color: var(--brand-mint);
+  filter: drop-shadow(0 0 6px rgb(52 211 153 / 45%));
+}
+
+/* 选中页签左侧的亮条，贴着侧栏边缘 */
+.settings-tab.active::before {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: -8px;
+  width: 3px;
+  content: '';
+  background: linear-gradient(var(--brand-mint), var(--brand-sky));
+  border-radius: 0 3px 3px 0;
+  box-shadow: 0 0 8px rgb(52 211 153 / 60%);
+}
+
+.settings-tab:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgb(52 211 153 / 55%);
+}
+
+/* 页签上的数量（如未完成的待办），有逾期的为红色 */
+.tab-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  text-align: center;
+  color: #fff;
+  background: rgb(255 255 255 / 16%);
+  border-radius: 9px;
+}
+
+.tab-badge.alert {
+  background: linear-gradient(135deg, #f87171, #ef4444);
+  box-shadow: 0 2px 8px rgb(239 68 68 / 45%);
+}
+
+/* 面板较窄时侧栏只显示图标：分组名换成分隔线，数量缩成角标 */
+.compact .settings-tabs {
+  flex-basis: 56px;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 8px 14px;
+}
+
+.compact .tab-group {
+  align-items: center;
+}
+
+.compact .tab-group + .tab-group {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.compact .tab-group-title,
+.compact .tab-label {
+  display: none;
+}
+
+.compact .settings-tab {
+  justify-content: center;
+  width: 40px;
+  height: 36px;
+  padding: 0;
+}
+
+.compact .tab-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.compact .tab-badge {
+  position: absolute;
+  top: 1px;
+  right: -1px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  font-size: 9px;
+  line-height: 15px;
+  box-shadow: 0 0 0 2px rgb(24 27 36);
+}
+
+/* ===== 内容区 ===== */
+
 .settings-content {
+  /* 内容区的内边距（详情页底部操作栏要贴边时按它算） */
+  --settings-pad: 16px;
+
   flex: 1;
   min-width: 0;
-  padding: 14px;
+  padding: var(--settings-pad);
   overflow-y: auto;
   /* Provider、Persona、Live2D 的详情页底部悬浮着操作栏（.detail-actions），会挡住最下面一截：
      滚到某个元素（scrollIntoView、Tab 切换焦点）时让出这段距离，元素停在操作栏上方 */
   scroll-padding-bottom: 72px;
+  scrollbar-gutter: stable;
+}
+
+/* 换页（包括页内切到详情、添加表单）时内容轻轻上浮淡入 */
+.settings-content > * {
+  animation: page-in 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .settings-placeholder {
@@ -105,11 +374,43 @@
 
 .settings-tabs::-webkit-scrollbar,
 .settings-content::-webkit-scrollbar {
-  width: 4px;
+  width: 6px;
 }
 
 .settings-tabs::-webkit-scrollbar-thumb,
 .settings-content::-webkit-scrollbar-thumb {
-  background: rgb(255 255 255 / 15%);
-  border-radius: 2px;
+  background: rgb(255 255 255 / 12%);
+  background-clip: padding-box;
+  border: 1px solid transparent;
+  border-radius: 3px;
+}
+
+.settings-tabs::-webkit-scrollbar-thumb:hover,
+.settings-content::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(255 255 255 / 24%);
+}
+
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes header-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header-text,
+  .settings-content > * {
+    animation: none;
+  }
+
+  .tab-icon {
+    transition: none;
+  }
 }

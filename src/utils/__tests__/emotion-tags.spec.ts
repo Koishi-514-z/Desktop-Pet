@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { EMOTION_TAG_GROUPS, formatEmotionTagList, stripEmotionTags, supportsEmotionTags } from '@/utils/emotion-tags'
+import { EMOTION_TAG_GROUPS, extractEmotionTags, formatEmotionTagList, stripEmotionTags, supportsEmotionTags } from '@/utils/emotion-tags'
 
 describe('情绪标签', () => {
   it('显示时去掉标签，连同多余的空格', () => {
@@ -35,5 +35,12 @@ describe('情绪标签', () => {
     expect(tags).toHaveLength(40)
     for (const { tag, description } of tags) expect(list).toContain(`- [${tag}]：${description}`)
     for (const { title } of EMOTION_TAG_GROUPS) expect(list).toContain(`${title}：`)
+  })
+})
+
+describe('提取情绪标签', () => {
+  it('统一为英文小写，按出现的顺序，不重复；方括号里不是英文单词的不算', () => {
+    expect(extractEmotionTags('[Happy] 太好了！[ short  pause ]不过……[happy][sighs] 注[1]')).toEqual(['happy', 'short pause', 'sighs'])
+    expect(extractEmotionTags('没有标签')).toEqual([])
   })
 })

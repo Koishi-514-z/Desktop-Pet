@@ -7,6 +7,7 @@ import { isTauri } from '@/composables/desktop'
 import type { ChatMessage } from '@/stores/chat'
 import type { AttachmentKind } from '@/components/composer-skills'
 import AgentTrace from '@/components/AgentTrace.vue'
+import { formatSessionTime, groupSessionsByDate } from '@/components/chat-sessions'
 import ComposerMenu from '@/components/ComposerMenu.vue'
 import { availableSkillShortcuts, ICONS, SKILL_SHORTCUTS } from '@/components/composer-skills'
 import LinkifiedText from '@/components/LinkifiedText.vue'
@@ -139,32 +140,48 @@ const lastTraceSize = computed(() => {
   return nodes.reduce((size, node) => size + 1 + (node.kind === 'step' ? node.tools.length : 0), 0)
 })
 
-function scrollToBottom() {
+// 离底部不超过这个距离时算作停在底部：新内容出现时跟着滚动
+const BOTTOM_THRESHOLD = 48
+// 是否停在底部；往上翻看历史时为 false，显示「回到最新」按钮
+const atBottom = ref(true)
+
+function isNearBottom(): boolean {
+  const el = messagesContainer.value
+  return !el || el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD
+}
+
+function onMessagesScroll() {
+  atBottom.value = isNearBottom()
+}
+
+function scrollToBottom(smooth = false) {
   const el = messagesContainer.value
   if (!el) return
-  el.scrollTop = el.scrollHeight
+  if (smooth) el.scrollTo?.({ top: el.scrollHeight, behavior: 'smooth' })
+  else el.scrollTop = el.scrollHeight
+  atBottom.value = true
 }
 
+// 回复的内容、执行过程、授权和提问卡片变化时：本来停在底部才跟着滚动，往上翻看时不打扰
+// （侦听器在界面更新前运行，这时量到的还是新内容出现前的位置）
 watch(
-  [() => chatStore.visibleMessages.length, lastMessageContent, lastTraceSize, () => chatStore.agentStatus, () => chatStore.pendingPermission, () => chatStore.pendingQuestion],
-  () => nextTick(scrollToBottom),
+  [lastMessageContent, lastTraceSize, () => chatStore.agentStatus, () => chatStore.pendingPermission, () => chatStore.pendingQuestion],
+  () => {
+    const follow = isNearBottom()
+    nextTick(() => follow && scrollToBottom())
+  },
 )
-watch(() => chatStore.currentSessionId, () => nextTick(scrollToBottom))
-watch(() => state.value.visible, (visible) => visible && nextTick(scrollToBottom))
+// 新增消息：自己发的消息总是回到底部，其他的（如主动说话）同上
+watch(() => chatStore.visibleMessages.length, (length, previous) => {
+  const sent = length > previous && chatStore.visibleMessages.slice(previous).some((message) => message.role === 'user')
+  const follow = sent || isNearBottom()
+  nextTick(() => follow && scrollToBottom())
+})
+watch(() => chatStore.currentSessionId, () => nextTick(() => scrollToBottom()))
+watch(() => state.value.visible, (visible) => visible && nextTick(() => scrollToBottom()))
 
-// 会话列表中的相对时间
-function formatRelativeTime(timestamp: number): string {
-  const diff = Date.now() - timestamp
-  if (diff < 60_000) return '刚刚'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  const date = new Date(timestamp)
-  const now = new Date()
-  if (date.toDateString() === now.toDateString()) {
-    return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-  }
-  if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}月${date.getDate()}日`
-  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`
-}
+// 会话列表按日期分组
+const sessionGroups = computed(() => groupSessionsByDate(chatStore.sessions))
 
 // ===== 划词引用与结果卡片 =====
 
@@ -188,7 +205,7 @@ async function handleUndoRemembered(message: ChatMessage) {
   }
 }
 
-// 刚复制过的结果卡片，用于短暂显示「已复制」
+// 刚复制过的结果卡片或消息，用于短暂显示「已复制」
 const copiedKey = ref('')
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -592,7 +609,7 @@ onMounted(() => {
           </button>
 
           <div class="persona">
-            <span class="avatar" :style="avatarStyle">
+            <span class="avatar" :class="{ busy: chatStore.isStreaming }" :style="avatarStyle">
               {{ getInitial(personaName) }}
               <i class="presence" :class="{ busy: chatStore.isStreaming }" />
             </span>
@@ -615,7 +632,7 @@ onMounted(() => {
               </svg>
               <span v-if="confirmingClear" class="confirm-text">确认清空？</span>
             </button>
-            <button class="icon-button" title="关闭" @click="state.visible = false">
+            <button class="icon-button close-button" title="关闭" aria-label="关闭对话" @click="state.visible = false">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M6 6l12 12M18 6 6 18" />
               </svg>
@@ -632,268 +649,324 @@ onMounted(() => {
               新对话
             </button>
 
-            <ul>
-              <li
-                v-for="session in chatStore.sessions"
-                :key="session.id"
-                class="session-item"
-                :class="{ active: session.id === chatStore.currentSessionId }"
-                @click="chatStore.switchSession(session.id)"
-              >
-                <span class="session-text">
-                  <span class="title">{{ session.title }}</span>
-                  <span class="time">{{ formatRelativeTime(session.updatedAt) }}</span>
-                </span>
-                <button class="remove" title="删除会话" @click.stop="chatStore.removeSession(session.id)">
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M6 6l12 12M18 6 6 18" />
-                  </svg>
-                </button>
-              </li>
-            </ul>
+            <div v-for="group in sessionGroups" :key="group.label" class="session-group">
+              <div class="session-group-title">{{ group.label }}</div>
+              <ul>
+                <li
+                  v-for="session in group.sessions"
+                  :key="session.id"
+                  class="session-item"
+                  :class="{ active: session.id === chatStore.currentSessionId }"
+                  @click="chatStore.switchSession(session.id)"
+                >
+                  <span class="session-text">
+                    <span class="title">{{ session.title }}</span>
+                    <span class="time">{{ formatSessionTime(session.updatedAt) }}</span>
+                  </span>
+                  <button class="remove" title="删除会话" @click.stop="chatStore.removeSession(session.id)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M6 6l12 12M18 6 6 18" />
+                    </svg>
+                  </button>
+                </li>
+              </ul>
+            </div>
           </aside>
 
           <section class="chat-panel">
-            <div ref="messagesContainer" class="messages">
-              <div
-                v-for="(message, index) in chatStore.visibleMessages"
-                :key="`${chatStore.currentSessionId}-${index}`"
-                class="message"
-                :class="message.role"
-              >
-                <span v-if="message.role === 'assistant'" class="avatar small" :style="avatarStyle">
-                  {{ getInitial(personaName) }}
-                </span>
-                <div class="message-body">
-                  <button
-                    v-if="message.quote"
-                    class="quote"
-                    :class="{ expanded: expandedQuotes.has(`${chatStore.currentSessionId}-${index}`) }"
-                    :title="expandedQuotes.has(`${chatStore.currentSessionId}-${index}`) ? '收起' : '展开全文'"
-                    @click="toggleQuote(`${chatStore.currentSessionId}-${index}`)"
-                  >
-                    {{ message.quote }}
-                  </button>
-                  <div v-if="message.images?.length" class="message-images">
+            <div class="messages-wrap">
+              <div ref="messagesContainer" class="messages" @scroll.passive="onMessagesScroll">
+                <!-- 空会话：角色打个招呼 -->
+                <div v-if="!chatStore.visibleMessages.length" class="empty-state">
+                  <span class="avatar large" :style="avatarStyle">{{ getInitial(personaName) }}</span>
+                  <p class="empty-title">嗨，我是 {{ personaName }}</p>
+                  <p class="empty-desc">想聊什么都可以。查天气、翻译、看截图、整理文件、做 PPT，也都可以交给我</p>
+                  <div class="empty-tips">
+                    <span class="empty-tip">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
+                      打开麦克风直接说
+                    </span>
+                    <span class="empty-tip">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-9 9" /></svg>
+                      粘贴或拖入图片、文档
+                    </span>
+                    <span class="empty-tip">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                      点 + 指定技能
+                    </span>
+                  </div>
+                </div>
+                <div
+                  v-for="(message, index) in chatStore.visibleMessages"
+                  :key="`${chatStore.currentSessionId}-${index}`"
+                  class="message"
+                  :class="message.role"
+                >
+                  <span v-if="message.role === 'assistant'" class="avatar small" :style="avatarStyle">
+                    {{ getInitial(personaName) }}
+                  </span>
+                  <div class="message-body">
                     <button
-                      v-for="image in message.images"
-                      :key="image.id"
-                      class="message-image"
-                      title="查看大图"
-                      :style="{ aspectRatio: `${image.width} / ${image.height}` }"
-                      @click="previewImageId = image.id"
+                      v-if="message.quote"
+                      class="quote"
+                      :class="{ expanded: expandedQuotes.has(`${chatStore.currentSessionId}-${index}`) }"
+                      :title="expandedQuotes.has(`${chatStore.currentSessionId}-${index}`) ? '收起' : '展开全文'"
+                      @click="toggleQuote(`${chatStore.currentSessionId}-${index}`)"
                     >
-                      <img v-if="imageSrc(image.id)" :src="imageSrc(image.id)" alt="图片" />
+                      {{ message.quote }}
                     </button>
-                  </div>
-                  <div v-if="message.audios?.length" class="message-audios">
-                    <span v-for="audio in message.audios" :key="audio.id" class="audio-chip" :title="audio.name">
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>
-                      <span class="audio-name">{{ audio.name }}</span>
-                      <span v-if="audio.duration" class="audio-duration">{{ formatDuration(audio.duration) }}</span>
-                    </span>
-                  </div>
-                  <div v-if="message.documents?.length" class="message-documents">
-                    <span v-for="document in message.documents" :key="document.id" class="file-chip" :title="document.name">
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></svg>
-                      <span class="file-name">{{ document.name }}</span>
-                      <span class="file-size">{{ formatSize(document.size) }}</span>
-                    </span>
-                  </div>
-                  <div v-if="message.requestedSkills?.length" class="message-skills">
-                    <span v-for="skillId in message.requestedSkills" :key="skillId" class="skill-chip" title="发送时指定的技能">
-                      <!-- eslint-disable-next-line vue/no-v-html -- 图标是 composer-skills.ts 中写死的常量 -->
-                      <svg viewBox="0 0 24 24" aria-hidden="true" v-html="requestedSkillOf(skillId).icon" />
-                      <span>{{ requestedSkillOf(skillId).label }}</span>
-                    </span>
-                  </div>
-                  <AgentTrace
-                    v-if="message.trace && hasExecution(message.trace)"
-                    :trace="message.trace"
-                    :live="chatStore.isStreaming && index === chatStore.visibleMessages.length - 1"
-                  />
-                  <div v-if="message.content || (chatStore.isStreaming && index === chatStore.visibleMessages.length - 1)" class="bubble">
-                    <span v-if="message.content">{{ message.content }}</span>
-                    <span v-else-if="chatStore.isStreaming && index === chatStore.visibleMessages.length - 1" class="typing">
-                      <i></i><i></i><i></i>
-                      <span v-if="chatStore.agentStatus" class="agent-status">{{ chatStore.agentStatus }}</span>
-                    </span>
-                  </div>
-                  <div
-                    v-if="chatStore.pendingPermission && index === chatStore.visibleMessages.length - 1"
-                    :key="chatStore.pendingPermission.id"
-                    class="permission-card"
-                  >
-                    <div class="permission-head">
-                      <span class="permission-icon">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                          <rect x="2" y="3" width="20" height="14" rx="2" />
-                          <path d="M8 21h8M12 17v4" />
-                        </svg>
-                      </span>
-                      <div class="permission-text">
-                        <p class="permission-title">{{ personaName }} 想{{ chatStore.pendingPermission.request.title }}</p>
-                        <p class="permission-reason">{{ chatStore.pendingPermission.request.reason }}</p>
-                      </div>
-                    </div>
-                    <p
-                      v-if="chatStore.pendingPermission.request.target"
-                      class="permission-target"
-                      :class="{ code: chatStore.pendingPermission.request.targetFormat === 'code' }"
-                    >
-                      <span>{{ chatStore.pendingPermission.request.targetLabel ?? '对象' }}</span>{{ chatStore.pendingPermission.request.target }}
-                    </p>
-                    <p v-if="chatStore.pendingPermission.request.notice" class="permission-notice">
-                      {{ chatStore.pendingPermission.request.notice }}
-                    </p>
-                    <p v-if="chatStore.queuedPermissionCount" class="permission-notice permission-queue">
-                      之后还有 {{ chatStore.queuedPermissionCount }} 项操作等待确认
-                    </p>
-                    <div class="permission-actions">
-                      <button class="permission-button" @click="chatStore.respondPermission('deny')">拒绝</button>
+                    <div v-if="message.images?.length" class="message-images">
                       <button
-                        v-if="chatStore.pendingPermission.request.allowAlways !== false"
-                        class="permission-button"
-                        @click="chatStore.respondPermission('always')"
+                        v-for="image in message.images"
+                        :key="image.id"
+                        class="message-image"
+                        title="查看大图"
+                        :style="{ aspectRatio: `${image.width} / ${image.height}` }"
+                        @click="previewImageId = image.id"
                       >
-                        始终允许
-                      </button>
-                      <button class="permission-button primary" @click="chatStore.respondPermission('once')">允许这一次</button>
-                    </div>
-                  </div>
-                  <div
-                    v-if="chatStore.pendingQuestion && index === chatStore.visibleMessages.length - 1"
-                    :key="chatStore.pendingQuestion.id"
-                    class="permission-card question-card"
-                  >
-                    <div class="permission-head">
-                      <span class="permission-icon">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                          <circle cx="12" cy="12" r="9" />
-                          <path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17h.01" />
-                        </svg>
-                      </span>
-                      <div class="permission-text">
-                        <p class="permission-title">{{ personaName }} 想问你</p>
-                        <p class="permission-reason">{{ chatStore.pendingQuestion.question.question }}</p>
-                      </div>
-                    </div>
-                    <div v-if="chatStore.pendingQuestion.question.options?.length" class="question-options">
-                      <button
-                        v-for="option in chatStore.pendingQuestion.question.options"
-                        :key="option"
-                        class="permission-button question-option"
-                        type="button"
-                        @click="chatStore.answerQuestion(option)"
-                      >
-                        {{ option }}
+                        <img v-if="imageSrc(image.id)" :src="imageSrc(image.id)" alt="图片" />
                       </button>
                     </div>
-                    <form v-if="questionHasInput" class="question-input" @submit.prevent="submitQuestionAnswer">
-                      <input
-                        ref="questionInputRef"
-                        v-model="questionAnswer"
-                        class="question-field"
-                        :placeholder="chatStore.pendingQuestion.question.placeholder
-                          || (chatStore.pendingQuestion.question.options?.length ? '或者输入其他回答' : '输入你的回答')"
-                      />
-                      <button class="permission-button primary" type="submit" :disabled="!questionAnswer.trim()">回答</button>
-                    </form>
-                    <div class="permission-actions">
-                      <span v-if="questionHasInput" class="question-hint">也可以直接在下方的输入框中回答</span>
-                      <button class="permission-button" type="button" @click="chatStore.answerQuestion(null)">跳过</button>
+                    <div v-if="message.audios?.length" class="message-audios">
+                      <span v-for="audio in message.audios" :key="audio.id" class="audio-chip" :title="audio.name">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>
+                        <span class="audio-name">{{ audio.name }}</span>
+                        <span v-if="audio.duration" class="audio-duration">{{ formatDuration(audio.duration) }}</span>
+                      </span>
                     </div>
-                  </div>
-                  <div
-                    v-for="(display, displayIndex) in message.displays ?? []"
-                    :key="displayIndex"
-                    class="result-card"
-                  >
-                    <header class="result-head">
-                      <span class="result-title">{{ display.title }}</span>
+                    <div v-if="message.documents?.length" class="message-documents">
+                      <span v-for="document in message.documents" :key="document.id" class="file-chip" :title="document.name">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></svg>
+                        <span class="file-name">{{ document.name }}</span>
+                        <span class="file-size">{{ formatSize(document.size) }}</span>
+                      </span>
+                    </div>
+                    <div v-if="message.requestedSkills?.length" class="message-skills">
+                      <span v-for="skillId in message.requestedSkills" :key="skillId" class="skill-chip" title="发送时指定的技能">
+                        <!-- eslint-disable-next-line vue/no-v-html -- 图标是 composer-skills.ts 中写死的常量 -->
+                        <svg viewBox="0 0 24 24" aria-hidden="true" v-html="requestedSkillOf(skillId).icon" />
+                        <span>{{ requestedSkillOf(skillId).label }}</span>
+                      </span>
+                    </div>
+                    <AgentTrace
+                      v-if="message.trace && hasExecution(message.trace)"
+                      :trace="message.trace"
+                      :live="chatStore.isStreaming && index === chatStore.visibleMessages.length - 1"
+                    />
+                    <div v-if="message.content || (chatStore.isStreaming && index === chatStore.visibleMessages.length - 1)" class="bubble">
+                      <span v-if="message.content">{{ message.content }}</span>
+                      <span v-else-if="chatStore.isStreaming && index === chatStore.visibleMessages.length - 1" class="typing">
+                        <i></i><i></i><i></i>
+                        <span v-if="chatStore.agentStatus" class="agent-status">{{ chatStore.agentStatus }}</span>
+                      </span>
+                      <!-- 悬停时在气泡外侧显示复制按钮（正在生成的回复不显示） -->
                       <button
-                        class="result-copy"
-                        :class="{ copied: copiedKey === `${chatStore.currentSessionId}-${index}-${displayIndex}` }"
-                        @click="copyText(`${chatStore.currentSessionId}-${index}-${displayIndex}`, display.content)"
+                        v-if="message.content && !(chatStore.isStreaming && index === chatStore.visibleMessages.length - 1)"
+                        class="bubble-copy"
+                        :class="{ copied: copiedKey === `message-${chatStore.currentSessionId}-${index}` }"
+                        :title="copiedKey === `message-${chatStore.currentSessionId}-${index}` ? '已复制' : '复制'"
+                        @click="copyText(`message-${chatStore.currentSessionId}-${index}`, message.content)"
                       >
-                        <svg v-if="copiedKey === `${chatStore.currentSessionId}-${index}-${displayIndex}`" viewBox="0 0 24 24" aria-hidden="true">
+                        <svg v-if="copiedKey === `message-${chatStore.currentSessionId}-${index}`" viewBox="0 0 24 24" aria-hidden="true">
                           <path d="M5 12l5 5L20 7" />
                         </svg>
                         <svg v-else viewBox="0 0 24 24" aria-hidden="true">
                           <rect x="9" y="9" width="11" height="11" rx="2" />
                           <path d="M5 15V6a2 2 0 0 1 2-2h9" />
                         </svg>
-                        {{ copiedKey === `${chatStore.currentSessionId}-${index}-${displayIndex}` ? '已复制' : '复制' }}
                       </button>
-                    </header>
-                    <div class="result-content" :class="display.format"><LinkifiedText :text="display.content" /></div>
-                  </div>
-                  <div v-if="message.role === 'assistant' && (message.skills?.length || message.memories?.length || message.remembered?.length || message.proactive || message.interrupted)" class="skill-tags">
-                    <span v-if="message.interrupted" class="skill-tag interrupted-tag" title="这条回复被打断了，没有说完">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <rect x="6" y="6" width="12" height="12" rx="2" />
-                      </svg>
-                      已打断
-                    </span>
-                    <span v-if="message.proactive" class="skill-tag proactive-tag" title="桌宠主动说的话">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" />
-                      </svg>
-                      主动 · {{ message.proactive.trigger }}
-                    </span>
-                    <button
-                      v-if="message.memories?.length"
-                      class="skill-tag memory-tag"
-                      :class="{ active: expandedQuotes.has(`memory-${chatStore.currentSessionId}-${index}`) }"
-                      title="这次回复时想起的事情"
-                      @click="toggleQuote(`memory-${chatStore.currentSessionId}-${index}`)"
+                    </div>
+                    <div
+                      v-if="chatStore.pendingPermission && index === chatStore.visibleMessages.length - 1"
+                      :key="chatStore.pendingPermission.id"
+                      class="permission-card"
                     >
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 3a6 6 0 0 0-6 6c0 2.2 1.2 3.6 2.2 4.6.6.6.8 1.2.8 2V17h6v-1.4c0-.8.2-1.4.8-2 1-1 2.2-2.4 2.2-4.6a6 6 0 0 0-6-6zM10 21h4" />
-                      </svg>
-                      想起了 {{ message.memories.length }} 件事
-                    </button>
-                    <button
-                      v-if="message.remembered?.length"
-                      class="skill-tag memory-tag remembered"
-                      :class="{ active: expandedQuotes.has(`remembered-${chatStore.currentSessionId}-${index}`) }"
-                      title="这一轮对话后记住的事情"
-                      @click="toggleQuote(`remembered-${chatStore.currentSessionId}-${index}`)"
+                      <div class="permission-head">
+                        <span class="permission-icon">
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <rect x="2" y="3" width="20" height="14" rx="2" />
+                            <path d="M8 21h8M12 17v4" />
+                          </svg>
+                        </span>
+                        <div class="permission-text">
+                          <p class="permission-title">{{ personaName }} 想{{ chatStore.pendingPermission.request.title }}</p>
+                          <p class="permission-reason">{{ chatStore.pendingPermission.request.reason }}</p>
+                        </div>
+                      </div>
+                      <p
+                        v-if="chatStore.pendingPermission.request.target"
+                        class="permission-target"
+                        :class="{ code: chatStore.pendingPermission.request.targetFormat === 'code' }"
+                      >
+                        <span>{{ chatStore.pendingPermission.request.targetLabel ?? '对象' }}</span>{{ chatStore.pendingPermission.request.target }}
+                      </p>
+                      <p v-if="chatStore.pendingPermission.request.notice" class="permission-notice">
+                        {{ chatStore.pendingPermission.request.notice }}
+                      </p>
+                      <p v-if="chatStore.queuedPermissionCount" class="permission-notice permission-queue">
+                        之后还有 {{ chatStore.queuedPermissionCount }} 项操作等待确认
+                      </p>
+                      <div class="permission-actions">
+                        <button class="permission-button" @click="chatStore.respondPermission('deny')">拒绝</button>
+                        <button
+                          v-if="chatStore.pendingPermission.request.allowAlways !== false"
+                          class="permission-button"
+                          @click="chatStore.respondPermission('always')"
+                        >
+                          始终允许
+                        </button>
+                        <button class="permission-button primary" @click="chatStore.respondPermission('once')">允许这一次</button>
+                      </div>
+                    </div>
+                    <div
+                      v-if="chatStore.pendingQuestion && index === chatStore.visibleMessages.length - 1"
+                      :key="chatStore.pendingQuestion.id"
+                      class="permission-card question-card"
                     >
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 3a6 6 0 0 0-6 6c0 2.2 1.2 3.6 2.2 4.6.6.6.8 1.2.8 2V17h6v-1.4c0-.8.2-1.4.8-2 1-1 2.2-2.4 2.2-4.6a6 6 0 0 0-6-6zM10 21h4M12 7v4M10 9h4" />
-                      </svg>
-                      记住了 {{ message.remembered.length }} 件事
-                    </button>
-                    <span v-for="id in message.skills ?? []" :key="id" class="skill-tag">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M13 2 4 14h7l-1 8 9-12h-7z" />
-                      </svg>
-                      {{ agentStore.getSkillById(id)?.name ?? id }}
-                    </span>
-                  </div>
-                  <ul v-if="message.memories?.length && expandedQuotes.has(`memory-${chatStore.currentSessionId}-${index}`)" class="memory-list">
-                    <li v-for="memory in message.memories" :key="memory.id">
-                      <span class="memory-category">{{ categoryLabel(memory.category) }}</span>
-                      <span>{{ memory.content }}</span>
-                    </li>
-                  </ul>
-                  <ul v-if="message.remembered?.length && expandedQuotes.has(`remembered-${chatStore.currentSessionId}-${index}`)" class="memory-list remembered">
-                    <li v-for="(memory, memoryIndex) in message.remembered" :key="memoryIndex">
-                      <span class="memory-category">{{ memory.action === 'add' ? '新增' : '更新' }} · {{ categoryLabel(memory.category) }}</span>
-                      <span class="memory-change">
-                        <span>{{ memory.content }}</span>
-                        <s v-if="memory.previous" class="memory-previous">{{ memory.previous }}</s>
+                      <div class="permission-head">
+                        <span class="permission-icon">
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9" />
+                            <path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17h.01" />
+                          </svg>
+                        </span>
+                        <div class="permission-text">
+                          <p class="permission-title">{{ personaName }} 想问你</p>
+                          <p class="permission-reason">{{ chatStore.pendingQuestion.question.question }}</p>
+                        </div>
+                      </div>
+                      <div v-if="chatStore.pendingQuestion.question.options?.length" class="question-options">
+                        <button
+                          v-for="option in chatStore.pendingQuestion.question.options"
+                          :key="option"
+                          class="permission-button question-option"
+                          type="button"
+                          @click="chatStore.answerQuestion(option)"
+                        >
+                          {{ option }}
+                        </button>
+                      </div>
+                      <form v-if="questionHasInput" class="question-input" @submit.prevent="submitQuestionAnswer">
+                        <input
+                          ref="questionInputRef"
+                          v-model="questionAnswer"
+                          class="question-field"
+                          :placeholder="chatStore.pendingQuestion.question.placeholder
+                            || (chatStore.pendingQuestion.question.options?.length ? '或者输入其他回答' : '输入你的回答')"
+                        />
+                        <button class="permission-button primary" type="submit" :disabled="!questionAnswer.trim()">回答</button>
+                      </form>
+                      <div class="permission-actions">
+                        <span v-if="questionHasInput" class="question-hint">也可以直接在下方的输入框中回答</span>
+                        <button class="permission-button" type="button" @click="chatStore.answerQuestion(null)">跳过</button>
+                      </div>
+                    </div>
+                    <div
+                      v-for="(display, displayIndex) in message.displays ?? []"
+                      :key="displayIndex"
+                      class="result-card"
+                    >
+                      <header class="result-head">
+                        <span class="result-title">{{ display.title }}</span>
+                        <button
+                          class="result-copy"
+                          :class="{ copied: copiedKey === `${chatStore.currentSessionId}-${index}-${displayIndex}` }"
+                          @click="copyText(`${chatStore.currentSessionId}-${index}-${displayIndex}`, display.content)"
+                        >
+                          <svg v-if="copiedKey === `${chatStore.currentSessionId}-${index}-${displayIndex}`" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M5 12l5 5L20 7" />
+                          </svg>
+                          <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                            <rect x="9" y="9" width="11" height="11" rx="2" />
+                            <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+                          </svg>
+                          {{ copiedKey === `${chatStore.currentSessionId}-${index}-${displayIndex}` ? '已复制' : '复制' }}
+                        </button>
+                      </header>
+                      <div class="result-content" :class="display.format"><LinkifiedText :text="display.content" /></div>
+                    </div>
+                    <div v-if="message.role === 'assistant' && (message.skills?.length || message.memories?.length || message.remembered?.length || message.proactive || message.interrupted)" class="skill-tags">
+                      <span v-if="message.interrupted" class="skill-tag interrupted-tag" title="这条回复被打断了，没有说完">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <rect x="6" y="6" width="12" height="12" rx="2" />
+                        </svg>
+                        已打断
                       </span>
-                    </li>
-                    <li v-if="message.rememberedBatch" class="memory-actions">
-                      <button class="memory-undo" type="button" title="撤销这一轮记忆的变动" @click="handleUndoRemembered(message)">
-                        撤销
+                      <span v-if="message.proactive" class="skill-tag proactive-tag" title="桌宠主动说的话">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" />
+                        </svg>
+                        主动 · {{ message.proactive.trigger }}
+                      </span>
+                      <button
+                        v-if="message.memories?.length"
+                        class="skill-tag memory-tag"
+                        :class="{ active: expandedQuotes.has(`memory-${chatStore.currentSessionId}-${index}`) }"
+                        title="这次回复时想起的事情"
+                        @click="toggleQuote(`memory-${chatStore.currentSessionId}-${index}`)"
+                      >
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M12 3a6 6 0 0 0-6 6c0 2.2 1.2 3.6 2.2 4.6.6.6.8 1.2.8 2V17h6v-1.4c0-.8.2-1.4.8-2 1-1 2.2-2.4 2.2-4.6a6 6 0 0 0-6-6zM10 21h4" />
+                        </svg>
+                        想起了 {{ message.memories.length }} 件事
                       </button>
-                    </li>
-                  </ul>
+                      <button
+                        v-if="message.remembered?.length"
+                        class="skill-tag memory-tag remembered"
+                        :class="{ active: expandedQuotes.has(`remembered-${chatStore.currentSessionId}-${index}`) }"
+                        title="这一轮对话后记住的事情"
+                        @click="toggleQuote(`remembered-${chatStore.currentSessionId}-${index}`)"
+                      >
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M12 3a6 6 0 0 0-6 6c0 2.2 1.2 3.6 2.2 4.6.6.6.8 1.2.8 2V17h6v-1.4c0-.8.2-1.4.8-2 1-1 2.2-2.4 2.2-4.6a6 6 0 0 0-6-6zM10 21h4M12 7v4M10 9h4" />
+                        </svg>
+                        记住了 {{ message.remembered.length }} 件事
+                      </button>
+                      <span v-for="id in message.skills ?? []" :key="id" class="skill-tag">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M13 2 4 14h7l-1 8 9-12h-7z" />
+                        </svg>
+                        {{ agentStore.getSkillById(id)?.name ?? id }}
+                      </span>
+                    </div>
+                    <ul v-if="message.memories?.length && expandedQuotes.has(`memory-${chatStore.currentSessionId}-${index}`)" class="memory-list">
+                      <li v-for="memory in message.memories" :key="memory.id">
+                        <span class="memory-category">{{ categoryLabel(memory.category) }}</span>
+                        <span>{{ memory.content }}</span>
+                      </li>
+                    </ul>
+                    <ul v-if="message.remembered?.length && expandedQuotes.has(`remembered-${chatStore.currentSessionId}-${index}`)" class="memory-list remembered">
+                      <li v-for="(memory, memoryIndex) in message.remembered" :key="memoryIndex">
+                        <span class="memory-category">{{ memory.action === 'add' ? '新增' : '更新' }} · {{ categoryLabel(memory.category) }}</span>
+                        <span class="memory-change">
+                          <span>{{ memory.content }}</span>
+                          <s v-if="memory.previous" class="memory-previous">{{ memory.previous }}</s>
+                        </span>
+                      </li>
+                      <li v-if="message.rememberedBatch" class="memory-actions">
+                        <button class="memory-undo" type="button" title="撤销这一轮记忆的变动" @click="handleUndoRemembered(message)">
+                          撤销
+                        </button>
+                      </li>
+                    </ul>
+                  </div>
                 </div>
               </div>
+
+              <!-- 往上翻看时显示：点一下回到最新的消息 -->
+              <Transition name="pop">
+                <button
+                  v-if="!atBottom && chatStore.visibleMessages.length"
+                  class="jump-latest"
+                  :class="{ live: chatStore.isStreaming }"
+                  type="button"
+                  title="回到最新"
+                  @click="scrollToBottom(true)"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
+                  <span>{{ chatStore.isStreaming ? '正在回复' : '回到最新' }}</span>
+                </button>
+              </Transition>
             </div>
 
             <Transition name="fade">

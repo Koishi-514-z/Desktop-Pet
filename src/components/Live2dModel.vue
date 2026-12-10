@@ -9,15 +9,16 @@
  * - 视线跟随鼠标 (focus)
  * - 点击/拖拽命中检测，触发对应动作组 (hit area -> motion)
  * - 表情切换 (expression)
+ * - 原子动作（点头等，直接插值模型基本参数，叠加在当前动作之上）
  * - 鼠标拖拽移动模型、滚轮缩放模型
  * - 自适应窗口大小变化
  * - 与 Pinia store 双向同步（位置、缩放、可用动作/表情/碰撞区域列表）
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as PIXI from 'pixi.js'
-import { Live2DModel, MotionPriority, SoundManager, Cubism4ModelSettings, Cubism4InternalModel, InternalModel } from 'pixi-live2d-display/cubism4'
+import { Live2DModel, MotionPriority, SoundManager, Cubism4ModelSettings, Cubism4InternalModel, InternalModel, type Cubism4MotionManager } from 'pixi-live2d-display/cubism4'
 import { useLive2dStore, defaultModels, type Live2dMotion } from '@/stores/live2d'
-import { useLive2DEyeFocus } from '@/composables/animation'
+import { useLive2DAtomicMotion, useLive2DEyeFocus } from '@/composables/animation'
 import { clamp, randInt } from '@/utils/math'
 import { useAudioStore } from '@/stores/audio'
 import { useSceneStore } from '@/stores/scene'
@@ -93,6 +94,9 @@ const localCurrentMotion = ref<{ group: string, index: number }>({ group: 'Idle'
 const moveCursorTimestamp = ref(Date.now())
 
 const eyeFocus = useLive2DEyeFocus()
+
+// 原子动作（点头等）：直接插值模型的基本参数，叠加在当前动作之上
+const atomicMotion = useLive2DAtomicMotion()
 
 // 实时记录鼠标在画布坐标系中的位置，供每帧的视线跟随逻辑使用
 const pointer = ref<{ x: number, y: number }>({ x: 0, y: 0 })
@@ -192,15 +196,20 @@ function syncModelMeta() {
   }))
 }
 
+// 被停止、正在渐出的动作（见 live2dStore.motionStop）：不再挡着新的动作，新动作开始时它接着渐出
+let fadingMotion: { group: string, index: number } | null = null
+
 /**
- * 当前是否有非 idle 的动作正在播放，或正在加载、即将播放
+ * 当前是否有非 idle 的动作正在播放（正在渐出的不算），或正在加载、即将播放
  */
 function isPlayingNonIdleMotion() {
   if (!model.value) return false
   const { state, groups } = model.value.internalModel.motionManager
+  const fading = state.currentGroup === fadingMotion?.group && state.currentIndex === fadingMotion?.index
   const playing = state.currentPriority !== MotionPriority.NONE
     && state.currentGroup !== undefined
     && state.currentGroup !== groups.idle
+    && !fading
   const reserved = state.reservePriority !== MotionPriority.NONE
     && state.reservedGroup !== undefined
     && state.reservedGroup !== groups.idle
@@ -355,11 +364,13 @@ function onTick() {
   if (!app.value || !model.value) return
 
   const internalModel = model.value.internalModel as InternalModel
-  const motionState = model.value.internalModel.motionManager.state
-  const isMotionPlaying = motionState.currentPriority !== MotionPriority.NONE
+  const { state: motionState, groups: motionGroups } = model.value.internalModel.motionManager
+  // 空闲动作不算在内：播放空闲动作时仍允许视线跟随
+  const isNonIdleMotionPlaying = motionState.currentPriority !== MotionPriority.NONE
+    && motionState.currentGroup !== motionGroups.idle
 
-  // 视线跟随：当前没有动作播放且开启该功能时，眼球跟随鼠标 / 自动扫视
-  if (live2dStore.useFocus && !isMotionPlaying) {
+  // 视线跟随：当前没有非空闲动作播放且开启该功能时，眼球跟随鼠标 / 自动扫视
+  if (live2dStore.useFocus && !isNonIdleMotionPlaying) {
     const { width: viewW, height: viewH } = app.value.renderer
     const sensitivity = live2dStore.eyeFocusSensitivity
     const nx = clamp((pointer.value.x - model.value.position.x) * sensitivity / viewW, -1, 1)
@@ -457,6 +468,7 @@ async function loadModel(url: string) {
   unloadModel()
 
   model.value = await Live2DModel.from(url, { autoInteract: false })
+  atomicMotion.attach(model.value.internalModel as Cubism4InternalModel)
 
   // 先读取常驻表情再显示模型，避免模型刚出现时闪现水印等本该隐藏的部件
   await loadPersistentExpressions(live2dStore.currentModel?.persistentExpressions)
@@ -476,10 +488,12 @@ async function loadModel(url: string) {
   model.value.on('hit', handleHit)
 
   motionManager.on('motionStart', (group, index) => {
+    fadingMotion = null
     localCurrentMotion.value = { group, index }
   })
 
   motionManager.on('motionFinish', () => {
+    fadingMotion = null
     live2dStore.currentMotion = localCurrentMotion.value = { group: motionManager.groups.idle, index: 0 }
   })
 
@@ -585,9 +599,46 @@ watch(
   (motion) => playMotion(motion.group, motion.index, MotionPriority.FORCE),
 )
 
+// 停止指定的动作（正在播放或正在加载的是它时）：
+// - 正在播放：让它渐出（与开始新动作时旧动作的渐出一样，不会跳变），播完后照常回到待机动作（见 motionFinish）。
+//   不能直接换成待机动作：有的模型没有待机动作。渐出期间可以开始新的动作（见 isPlayingNonIdleMotion）
+// - 还在加载：取消预约，加载完也不会开始
+watch(
+  () => live2dStore.motionStop,
+  (motion) => {
+    if (!motion || !model.value) return
+    const motionManager = model.value.internalModel.motionManager as Cubism4MotionManager
+    const { state } = motionManager
+    if (state.reservePriority !== MotionPriority.NONE && state.reservedGroup === motion.group && state.reservedIndex === motion.index) {
+      state.setReserved(undefined, undefined, MotionPriority.NONE)
+    }
+    if (state.currentPriority !== MotionPriority.NONE && state.currentGroup === motion.group && state.currentIndex === motion.index) {
+      for (const entry of motionManager.queueManager._motions) entry?.setFadeOut(entry._motion.getFadeOutTime())
+      fadingMotion = { group: motion.group, index: motion.index }
+    }
+  },
+)
+
 watch(
   () => live2dStore.currentExpression,
   (expression) => playExpression(expression.name),
+)
+
+// 原子动作的播放与停止同步处理：同一时刻先后发出的请求（如停止后马上又播放）按发出的顺序执行
+watch(
+  () => live2dStore.currentAtomicMotion,
+  (motion) => {
+    if (motion) atomicMotion.play(motion.name, motion)
+  },
+  { flush: 'sync' },
+)
+
+watch(
+  () => live2dStore.atomicMotionStop,
+  (request) => {
+    if (request) atomicMotion.stop(request.name)
+  },
+  { flush: 'sync' },
 )
 
 onBeforeUnmount(() => {

@@ -34,7 +34,19 @@ describe('provider 列表', () => {
     ]))
     const store = useProvidersStore()
     expect(store.getProviderById('openai')).toMatchObject({ name: '我的 OpenAI', apiKey: 'sk-test' })
-    expect(store.getASRProviders().map((provider) => provider.id)).toEqual(['openai_asr', 'siliconflow_asr', '99a0a0af-0ca8-4026-80db-97b8b7b88a2c'])
+    expect(store.getASRProviders().map((provider) => provider.id)).toEqual(['openai-asr', 'siliconflow-asr', 'fish-audio-asr'])
+  })
+
+  it('保存的列表中不再支持的协议（如已经移除的 cosyvoice）的 provider 会被去掉，其他的不受影响', () => {
+    localStorage.setItem('settings/providers', JSON.stringify([
+      { id: 'openai', name: '我的 OpenAI', category: 'llm', protocol: 'openai', baseUrl: 'https://example.com/v1', apiKey: 'sk-test', models: [], selectedModelId: '', isValid: false },
+      { id: 'cosyvoice', name: 'CosyVoice', category: 'tts', protocol: 'cosyvoice', baseUrl: 'http://127.0.0.1:9880/v1', apiKey: '', models: [], selectedModelId: '', isValid: true },
+    ]))
+    localStorage.setItem('settings/providers/currentTTS', 'cosyvoice')
+    const store = useProvidersStore()
+    expect(store.getProviderById('cosyvoice')).toBeUndefined()
+    expect(store.getProviderById('openai')).toMatchObject({ name: '我的 OpenAI', apiKey: 'sk-test' })
+    expect(store.getCurrentTTSProvider()).toBeNull()
   })
 
   it('恢复默认后回到预置的数据（方法保留），之后的修改不会改到预置的 provider', () => {
@@ -52,15 +64,15 @@ describe('provider 列表', () => {
 
   it('每一类各自记住正在使用的 provider，删除时一并清掉', () => {
     const store = useProvidersStore()
-    const asr = store.getProviderById('siliconflow_asr')!
+    const asr = store.getProviderById('siliconflow-asr')!
     expect(store.isCurrentProvider(asr)).toBe(false)
     store.setCurrentProvider(asr)
     expect(store.isCurrentProvider(asr)).toBe(true)
-    expect(store.getCurrentASRProvider()?.id).toBe('siliconflow_asr')
+    expect(store.getCurrentASRProvider()?.id).toBe('siliconflow-asr')
     // 不影响其他种类
-    expect(store.currentLLMProviderId).toBe('ff32b31e-31d3-4148-aedc-3e1780e49abd')
+    expect(store.currentLLMProviderId).toBe('siliconflow')
 
-    store.removeProvider('siliconflow_asr')
+    store.removeProvider('siliconflow-asr')
     expect(store.getCurrentASRProvider()).toBeNull()
   })
 

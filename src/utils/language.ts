@@ -52,7 +52,7 @@ export function buildReplyLanguagePrompt(language: string): string {
   const name = languagePromptName(language)
   return [
     `【回复语言】无论用户用什么语言说话、之前的对话用的是什么语言，你说的话都只用${name}。`,
-    '情绪标签（如 [happy]、[short pause]）照原样写英文，不要翻译。',
+    '情绪标签（如 [happy]、[short pause]）与动作标签（如 {nod, smile}）照原样写英文，不要翻译。',
     `用户明确要求的内容（如把一段话翻译成别的语言、教一句外语）可以使用要求的语言，但你自己说的话仍然用${name}。`,
   ].join('')
 }

@@ -140,7 +140,7 @@ export const scriptsSkill: Skill = {
     const store = useToolsStore()
     const roots = store.fileRoots.length
       ? store.fileRoots.map((root) => `  - ${root.name}：${root.path}`).join('\n')
-      : '  （用户还没有授权任何文件夹，请告诉用户在 设置 → Tools 中添加）'
+      : '  （用户还没有授权任何文件夹，请告诉用户在 设置 → 工具 中添加）'
     const runtimes = store.scriptRuntimes.length
       ? store.scriptRuntimes.map((runtime) => `  - ${runtime.kind}：${runtime.path ?? '没有安装，无法运行'}`).join('\n')
       : '  （未知）'

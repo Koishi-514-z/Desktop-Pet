@@ -88,7 +88,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   async function synthesize(message: ChatMessage): Promise<AudioClip> {
     const speechStore = useSpeechStore()
     if (!useProvidersStore().getCurrentTTSProvider()) {
-      throw new Error('这条回复的语音已经不在了，需要重新合成，但还没有配置语音合成服务（设置 → Provider）')
+      throw new Error('这条回复的语音已经不在了，需要重新合成，但还没有配置语音合成服务（设置 → 服务商）')
     }
     const speakable = speechStore.toSpeakableText(message.rawContent ?? message.content)
     if (!/[\p{L}\p{N}]/u.test(speakable)) throw new Error('这条回复没有要念的内容')

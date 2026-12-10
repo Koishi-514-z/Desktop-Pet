@@ -1,6 +1,6 @@
 import type { EmbeddingModel } from 'ai'
 import type { AddOutcome, KnowledgeDocument, KnowledgeStats, SearchHit } from '@/knowledge/api'
-import type { ModelChoice } from '@/stores/agent'
+import type { ModelChoice } from '@/stores/models'
 import { StorageSerializers, useLocalStorage } from '@vueuse/core'
 import { embed, embedMany } from 'ai'
 import { defineStore } from 'pinia'
@@ -25,7 +25,7 @@ export interface KnowledgeSearchResult {
 
 /**
  * 本地知识库：用户放入的文档，提取文字、切分成片段（Rust 端），生成向量（这里调用 Embedding 模型），
- * 检索时按向量与关键词混合排名。由「知识库」技能检索与管理，在设置的 Knowledge 页中查看与管理
+ * 检索时按向量与关键词混合排名。由「知识库」技能检索与管理，在设置的「知识库」页中查看与管理
  */
 export const useKnowledgeStore = defineStore('knowledge', () => {
   const providersStore = useProvidersStore()

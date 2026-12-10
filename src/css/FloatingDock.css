@@ -1,196 +1,348 @@
 /*
- * 右下角的悬浮按钮
+ * 悬浮球
  *
- * 展开时三个按钮排成一列，位置与 utils/panel-resize.ts 中 FLOATING_BUTTONS_GAP 让出的区域一致：
- * 距右边 24px，从下往上依次是对话、设置、待办（间隔 60px）。
- * 收起时三个按钮合到中间（设置）的位置并隐藏，换成一个只露出一半的悬浮球。
+ * .floating-dock 是一个没有大小的定位点，位置（left / top）由组件算出：收起时是球心，停靠在窗口左边或右边的边缘上；
+ * 拖动时跟着鼠标。.dock-bar 是悬浮球和按钮排成的一行，停靠在右边时球在最右、按钮向左展开，停靠在左边时相反。
  *
- * 动画顺序 —— 展开：悬浮球滑出 → 分开成三个按钮；收起：三个按钮合拢 → 悬浮球缩回屏幕边缘
+ * 动画顺序 —— 展开：球滑出 → 毛玻璃胶囊从球的位置伸出 → 按钮依次弹出；收起时反过来
  */
 
 .floating-dock {
-  --size: 48px;
-  --gap: 60px;
+  --orb: 46px;
+  --button: 40px;
+  --gap: 4px;
 
-  /* 按钮与范围边缘的距离：展开时鼠标在按钮旁边一点、按钮之间移动也算悬停 */
-  --pad: 12px;
-  --color: rgb(64 158 255 / 85%);
-  --color-hover: rgb(64 158 255 / 100%);
+  /* 展开时球与窗口边缘的距离 */
+  --margin: 12px;
 
-  /* 范围：最下面的按钮离屏幕底边 24px（= 12px + --pad） */
+  /* 胶囊比球大出的一圈 */
+  --rim: 5px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --mint: #34d399;
+  --sky: #38bdf8;
+  --violet: #818cf8;
+
   position: fixed;
-  right: 0;
-  bottom: 12px;
   z-index: 1000;
-  width: calc(24px + var(--size) + var(--pad));
-  height: calc(var(--pad) * 2 + var(--gap) * 2 + var(--size));
+  width: 0;
+  height: 0;
 
-  /* 收起时整个区域不响应鼠标（不挡住下方应用的点击），只有悬浮球响应 */
-  pointer-events: none;
+  /* 松开后吸附到边缘 */
+  transition:
+    left 0.42s var(--ease),
+    top 0.42s var(--ease);
 }
 
-.floating-dock.expanded {
-  pointer-events: auto;
+.floating-dock.dragging {
+  transition: none;
 }
 
 svg {
   flex-shrink: 0;
-  fill: currentcolor;
-  stroke: none;
+}
+
+/* ===== 球和按钮排成的一行 ===== */
+
+.dock-bar {
+  position: absolute;
+  top: calc(var(--orb) / -2);
+  display: flex;
+  align-items: center;
+  height: var(--orb);
+
+  /* 收起时只有球响应鼠标：按钮所在的（看不见的）位置不挡住下方应用的点击 */
+  pointer-events: none;
+  transition: transform 0.32s var(--ease);
+}
+
+.floating-dock.expanded .dock-bar {
+  pointer-events: auto;
+}
+
+/* 收起时球心正好在边缘上（露出一半）；展开时整个球滑进来，离边缘 --margin */
+.side-right .dock-bar {
+  right: 0;
+  flex-direction: row-reverse;
+  transform: translateX(calc(var(--orb) / 2));
+}
+
+.side-left .dock-bar {
+  left: 0;
+  transform: translateX(calc(var(--orb) / -2));
+}
+
+.side-right.expanded .dock-bar {
+  transform: translateX(calc(var(--margin) * -1));
+}
+
+.side-left.expanded .dock-bar {
+  transform: translateX(var(--margin));
+}
+
+.dragging .dock-bar {
+  transition: none;
+}
+
+/* 毛玻璃胶囊：展开时从球的位置伸出来 */
+.dock-bar::before {
+  position: absolute;
+  inset: calc(var(--rim) * -1);
+  content: '';
+  background:
+    linear-gradient(135deg, rgb(255 255 255 / 10%), rgb(255 255 255 / 2%)),
+    rgb(20 22 30 / 72%);
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 999px;
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  backdrop-filter: blur(16px) saturate(150%);
+  box-shadow:
+    0 12px 32px rgb(0 0 0 / 32%),
+    inset 0 1px 0 rgb(255 255 255 / 10%);
+  opacity: 0;
+  transition:
+    clip-path 0.34s var(--ease),
+    opacity 0.2s ease 0.08s;
+}
+
+.side-right .dock-bar::before {
+  clip-path: inset(0 0 0 calc(100% - var(--orb) - var(--rim) * 2) round 999px);
+}
+
+.side-left .dock-bar::before {
+  clip-path: inset(0 calc(100% - var(--orb) - var(--rim) * 2) 0 0 round 999px);
+}
+
+.floating-dock.expanded .dock-bar::before {
+  clip-path: inset(0 round 999px);
+  opacity: 1;
+  transition:
+    clip-path 0.38s var(--ease) 0.06s,
+    opacity 0.16s ease;
 }
 
 /* ===== 悬浮球 ===== */
 
 .dock-orb {
-  position: absolute;
-  right: calc(var(--size) / -2);
-
-  /* 与中间的按钮（设置）同一高度 */
-  bottom: calc(var(--pad) + var(--gap));
-  display: flex;
-  align-items: center;
-
-  /* 只有左半边露在外面，图标放在左半边的中间 */
-  justify-content: flex-start;
-  width: var(--size);
-  height: var(--size);
-  padding: 0 0 0 5px;
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: var(--orb);
+  height: var(--orb);
+  padding: 0;
   color: #fff;
   pointer-events: auto;
-  cursor: pointer;
-  background: var(--color);
-  border: none;
+  cursor: grab;
+  touch-action: none;
+  background:
+    radial-gradient(circle at 32% 26%, rgb(255 255 255 / 60%), transparent 44%),
+    linear-gradient(145deg, var(--mint), var(--sky) 52%, var(--violet));
+  border: 1.5px solid rgb(255 255 255 / 55%);
   border-radius: 50%;
-  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
-
-  /* 收起：等按钮合拢后再出现、缩回边缘 */
+  box-shadow:
+    0 6px 18px rgb(56 189 248 / 38%),
+    0 2px 6px rgb(0 0 0 / 22%),
+    inset 0 -4px 10px rgb(15 23 42 / 22%);
+  opacity: 0.85;
   transition:
-    opacity 0.15s ease 0.12s,
-    transform 0.2s ease 0.22s;
+    opacity 0.2s,
+    transform 0.2s var(--ease),
+    box-shadow 0.2s;
 }
 
-.dock-orb svg {
-  width: 14px;
-  height: 14px;
+.dock-orb:hover,
+.floating-dock.expanded .dock-orb,
+.floating-dock.dragging .dock-orb {
+  opacity: 1;
 }
 
-.floating-dock.expanded .dock-orb {
-  pointer-events: none;
-  opacity: 0;
-
-  /* 完全露出（移到按钮所在的位置） */
-  transform: translateX(calc(var(--size) * -1));
-
-  /* 展开：先滑出，再在按钮分开时淡出 */
-  transition:
-    transform 0.18s ease,
-    opacity 0.15s ease 0.12s;
+.floating-dock.dragging .dock-orb {
+  cursor: grabbing;
+  box-shadow:
+    0 14px 30px rgb(56 189 248 / 45%),
+    0 4px 12px rgb(0 0 0 / 28%),
+    inset 0 -4px 10px rgb(15 23 42 / 22%);
+  transform: scale(1.08);
 }
 
-/* 有未完成的待办时在露出的半边上显示小圆点，有逾期的为红色 */
-.orb-dot {
-  position: absolute;
-  top: 5px;
-  left: 7px;
-  width: 8px;
-  height: 8px;
-  background: #94a3b8;
-  border: 1.5px solid #fff;
-  border-radius: 50%;
+.dock-orb:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 3px;
 }
 
-.orb-dot.alert {
-  background: #ef4444;
+.orb-icon {
+  width: 22px;
+  height: 22px;
+  fill: currentcolor;
+  filter: drop-shadow(0 1px 2px rgb(15 23 42 / 35%));
+  transition: transform 0.36s var(--ease);
 }
 
-/* ===== 三个按钮 ===== */
+/* 收起时只露出半个球：图标挪到露出的那一半中间 */
+.side-right:not(.expanded, .dragging) .orb-icon {
+  transform: translateX(-10px);
+}
+
+.side-left:not(.expanded, .dragging) .orb-icon {
+  transform: translateX(10px);
+}
+
+.floating-dock.expanded .orb-icon {
+  transform: rotate(90deg);
+}
+
+/* ===== 按钮 ===== */
+
+.dock-menu {
+  display: flex;
+  gap: var(--gap);
+  padding: 0 calc(var(--gap) * 1.5);
+}
+
+.side-right .dock-menu {
+  flex-direction: row-reverse;
+}
 
 .dock-button {
-  position: absolute;
-  right: 24px;
-  width: var(--size);
-  height: var(--size);
-  font-size: 20px;
-  color: #fff;
-  pointer-events: auto;
-  visibility: hidden;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--button);
+  height: var(--button);
+  padding: 0;
+  color: rgb(255 255 255 / 82%);
   cursor: pointer;
-  background: var(--color);
+  visibility: hidden;
+  background: transparent;
   border: none;
   border-radius: 50%;
-  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
   opacity: 0;
 
-  /* 收起：合到中间按钮（悬浮球滑出后）的位置 */
-  transform: translateY(var(--merge-y)) scale(0.6);
-
-  /* 收起：合拢、淡出，动画结束后隐藏（不再响应鼠标和 Tab） */
+  /* 收起：缩回球的方向，淡出，动画结束后隐藏（不再响应鼠标和 Tab） */
+  transform: translateX(var(--from)) scale(0.6);
   transition:
-    transform 0.22s ease,
-    opacity 0.18s ease,
-    visibility 0s linear 0.22s,
-    background 0.15s;
+    transform 0.2s var(--ease),
+    opacity 0.14s ease,
+    visibility 0s linear 0.2s,
+    background 0.15s,
+    color 0.15s;
 }
 
-.dock-button:hover {
-  background: var(--color-hover);
+.side-right .dock-button {
+  --from: 20px;
 }
 
+.side-left .dock-button {
+  --from: -20px;
+}
+
+/* 离球近的先弹出 */
 .dock-button.chat {
-  --merge-y: calc(var(--gap) * -1);
-
-  bottom: var(--pad);
+  --delay: 0.1s;
 }
 
 .dock-button.settings {
-  --merge-y: 0px;
-
-  bottom: calc(var(--pad) + var(--gap));
-}
-
-.dock-button.task {
-  --merge-y: var(--gap);
-
-  bottom: calc(var(--pad) + var(--gap) * 2);
+  --delay: 0.16s;
 }
 
 .floating-dock.expanded .dock-button {
   visibility: visible;
   opacity: 1;
   transform: none;
-
-  /* 展开：等悬浮球滑出后分开，带一点回弹 */
   transition:
-    transform 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.25) 0.12s,
-    opacity 0.18s ease 0.12s,
-    visibility 0s linear 0.12s,
-    background 0.15s;
+    transform 0.34s cubic-bezier(0.2, 0.9, 0.3, 1.3) var(--delay),
+    opacity 0.2s ease var(--delay),
+    visibility 0s linear var(--delay),
+    background 0.15s,
+    color 0.15s;
 }
 
-/* 待办数量 */
-.badge {
-  position: absolute;
-  top: -2px;
-  right: -2px;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 18px;
+.dock-button svg {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.dock-button .dots {
+  stroke-width: 2.6;
+}
+
+.dock-button:hover {
   color: #fff;
-  background: #64748b;
-  border-radius: 9px;
+  background: rgb(255 255 255 / 12%);
 }
 
-.dock-button.alert .badge {
-  background: #ef4444;
+.dock-button:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 1px;
+}
+
+/* 对应的面板已经打开：高亮，下方一个小圆点 */
+.dock-button.active {
+  color: #6ee7b7;
+  background: rgb(52 211 153 / 16%);
+}
+
+.dock-button.active::before {
+  position: absolute;
+  bottom: 3px;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  content: '';
+  background: currentcolor;
+  border-radius: 50%;
+}
+
+/* 提示文字：显示在胶囊上方，离窗口顶端太近时显示在下方 */
+.dock-button::after {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 50%;
+  padding: 4px 9px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #fff;
+  white-space: nowrap;
+  pointer-events: none;
+  content: attr(data-tip);
+  background: rgb(20 22 30 / 90%);
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 8px;
+  box-shadow: 0 6px 16px rgb(0 0 0 / 28%);
+  opacity: 0;
+  transform: translate(-50%, 4px);
+  transition:
+    opacity 0.15s,
+    transform 0.15s;
+}
+
+.tips-below .dock-button::after {
+  top: calc(100% + 12px);
+  bottom: auto;
+  transform: translate(-50%, -4px);
+}
+
+.floating-dock.expanded .dock-button:hover::after,
+.floating-dock.expanded .dock-button:focus-visible::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .floating-dock,
+  .dock-bar,
+  .dock-bar::before,
   .dock-orb,
+  .orb-icon,
   .dock-button,
-  .floating-dock.expanded .dock-orb,
+  .floating-dock.expanded .dock-bar::before,
   .floating-dock.expanded .dock-button {
     transition-duration: 0s;
     transition-delay: 0s;

@@ -1,0 +1,88 @@
+/* ===== 各部分使用的模型 ===== */
+
+.model-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.field {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: #fff;
+  background: rgb(0 0 0 / 28%);
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 10px;
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.field:focus {
+  border-color: var(--mint);
+}
+
+.field option {
+  color: #fff;
+  background: #1b1f29;
+}
+
+/* 选择模型（ModelPicker）：占满输入框的位置，手动输入时后面跟着「列表」按钮 */
+.model-picker {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+/* 手动输入模型 ID 时，回到模型列表 */
+.model-picker > .back-to-list {
+  flex-shrink: 0;
+  align-self: stretch;
+  padding: 0 12px;
+  margin-left: 0;
+  font-size: 12px;
+  border-radius: 10px;
+}
+
+/* 现在实际使用的模型 */
+.setting-desc.target {
+  display: block;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 3px 10px 3px 20px;
+  overflow: hidden;
+  color: rgb(255 255 255 / 66%);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgb(52 211 153 / 7%);
+  border: 1px solid rgb(52 211 153 / 16%);
+  border-radius: 999px;
+  position: relative;
+}
+
+.setting-desc.target::before {
+  position: absolute;
+  top: 50%;
+  left: 9px;
+  width: 6px;
+  height: 6px;
+  content: '';
+  background: var(--mint);
+  border-radius: 50%;
+  box-shadow: 0 0 6px rgb(52 211 153 / 70%);
+  transform: translateY(-50%);
+}
+
+.model-role.idle .setting-desc.target::before {
+  background: rgb(255 255 255 / 40%);
+  box-shadow: none;
+}
+
+/* 现在用不到的部分（对应的功能已关闭）：淡一些，仍然可以设置 */
+.model-role.idle {
+  opacity: 0.55;
+}

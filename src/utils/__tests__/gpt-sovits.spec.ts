@@ -131,8 +131,8 @@ describe('GPT-SoVITS 模型与音色', () => {
     expect(await listGptSovitsModels(provider())).toEqual([{ id: 'GPT-Sovits', name: 'GPT-Sovits' }])
     expect(httpFetch.mock.calls[0]![0]).toBe('http://127.0.0.1:9880/v1/models')
 
-    // CosyVoice
-    httpFetch.mockResolvedValueOnce(json({ object: 'list', data: [{ id: 'cosyvoice3', object: 'model', created: 0, owned_by: 'local' }] }))
+    // 别的 OpenAI 兼容服务
+    httpFetch.mockResolvedValueOnce(json({ object: 'list', data: [{ id: 'other-tts', object: 'model', created: 0, owned_by: 'local' }] }))
     await expect(listGptSovitsModels(provider())).rejects.toThrow('运行的不是 GPT-SoVITS')
   })
 
@@ -141,7 +141,7 @@ describe('GPT-SoVITS 模型与音色', () => {
       voices: [
         voice('atri', { name: '亚托莉', text_lang: 'auto', ref_text: ' よろしく ' }),
         voice('airi', { current: true }),
-        { id: 'cosy', name: 'cosy', transcript: '你好' },
+        { id: 'other', name: 'other' },
       ],
     }))
     expect(await listGptSovitsVoices(provider())).toEqual([

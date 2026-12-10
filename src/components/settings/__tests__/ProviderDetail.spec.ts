@@ -1,4 +1,4 @@
-import type { ImportVoiceOptions, Provider, ProviderLoras, ProviderVoice, UploadVoiceOptions } from '@/stores/providers'
+import type { ImportVoiceOptions, Provider, ProviderVoice, UploadVoiceOptions } from '@/stores/providers'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -51,26 +51,16 @@ afterEach(() => {
 })
 
 describe('上传音色', () => {
-  it('CosyVoice 可以填写参考音频里说的话，一起上传，成功后清空', async () => {
-    const { wrapper, upload, file, submit } = await mountDetail('cosyvoice')
-    const transcript = wrapper.get<HTMLInputElement>('input[placeholder^="参考音频里说的话"]')
-    expect(wrapper.find('input[placeholder="音色名称（字母、数字、空格和 . _ -）"]').exists()).toBe(true)
-    await transcript.setValue(' 你好呀 ')
-    await submit()
-    await flushPromises()
-
-    expect(upload).toHaveBeenCalledWith('cosyvoice', file, 'mine', { transcript: '你好呀' })
-    expect(wrapper.text()).toContain('已上传音色「mine」')
-    expect(transcript.element.value).toBe('')
-  })
-
-  it('IndexTTS 没有这一项，与以前一样', async () => {
+  it('IndexTTS 选择参考音频后以文件名作为音色名上传，成功后清空', async () => {
     const { wrapper, upload, file, submit } = await mountDetail('index-tts')
-    expect(wrapper.find('input[placeholder^="参考音频里说的话"]').exists()).toBe(false)
-    expect(wrapper.find('input[placeholder="音色名称"]').exists()).toBe(true)
+    const name = wrapper.get<HTMLInputElement>('input[placeholder="音色名称"]')
+    expect(name.element.value).toBe('mine')
     await submit()
     await flushPromises()
-    expect(upload).toHaveBeenCalledWith('index-tts', file, 'mine', undefined)
+
+    expect(upload).toHaveBeenCalledWith('index-tts', file, 'mine')
+    expect(wrapper.text()).toContain('已上传音色「mine」')
+    expect(name.element.value).toBe('')
   })
 })
 
@@ -159,90 +149,5 @@ describe('GPT-SoVITS 的音色', () => {
     await flushPromises()
     expect(wrapper.get('.message.error').text()).toBe('导入失败：参考音频须为 3~10 秒，实际 12.00 秒')
     expect(wrapper.get<HTMLInputElement>('input[name="voice-id"]').element.value).toBe('nene')
-  })
-})
-
-describe('LoRA', () => {
-  const LORAS: ProviderLoras = {
-    current: 'AIRI-v1/final_adapter',
-    loras: [
-      { id: 'none', name: '不使用 LoRA', description: '只用底模' },
-      { id: 'AIRI-v1/checkpoint-003500', name: 'AIRI-v1 · 第 3500 步' },
-      { id: 'AIRI-v1/final_adapter', name: 'AIRI-v1 · 最终版' },
-    ],
-  }
-
-  async function mountLoras(handlers: Partial<Pick<Provider, 'listLoras' | 'selectLora'>>) {
-    await stubProvider('cosyvoice', handlers)
-    const open = async () => {
-      const wrapper = mount(ProviderDetail, { props: { providerId: 'cosyvoice' } })
-      await flushPromises()
-      const card = (name: string) => wrapper.findAll<HTMLButtonElement>('button.lora-card').find((item) => item.text().includes(name))!
-      const selected = () => wrapper.findAll('.lora-card.selected').map((item) => item.get('.option-name').text())
-      return { wrapper, card, selected }
-    }
-    return { open, ...await open() }
-  }
-
-  it('打开页面时列出全部 LoRA 与正在使用的；点击切换，切换期间不能再点', async () => {
-    let finish: (current: string) => void = () => {}
-    const selectLora = vi.fn<(loraId: string) => Promise<string>>(() => new Promise((resolve) => { finish = resolve }))
-    const listLoras = vi.fn<() => Promise<ProviderLoras>>(async () => structuredClone(LORAS))
-    const { open, wrapper, card, selected } = await mountLoras({ listLoras, selectLora })
-    expect(wrapper.text()).toContain('当前：AIRI-v1 · 最终版')
-    expect(selected()).toEqual(['AIRI-v1 · 最终版'])
-
-    // 正在使用的不用切换
-    await card('最终版').trigger('click')
-    expect(selectLora).not.toHaveBeenCalled()
-
-    await card('3500').trigger('click')
-    expect(selectLora).toHaveBeenCalledWith('AIRI-v1/checkpoint-003500')
-    expect(card('3500').text()).toContain('正在切换…')
-    expect(card('不使用 LoRA').element.disabled).toBe(true)
-    // 还没切换完，正在使用的仍是原来的
-    expect(selected()).toEqual(['AIRI-v1 · 最终版'])
-
-    // 离开设置页再回来，仍然显示正在切换（服务端这时报告的还是原来的，不重新查询）
-    wrapper.unmount()
-    const reopened = await open()
-    expect(listLoras).toHaveBeenCalledTimes(1)
-    expect(reopened.card('3500').text()).toContain('正在切换…')
-
-    finish('AIRI-v1/checkpoint-003500')
-    await flushPromises()
-    expect(reopened.selected()).toEqual(['AIRI-v1 · 第 3500 步'])
-    expect(reopened.card('不使用 LoRA').element.disabled).toBe(false)
-  })
-
-  it('切换失败时说明原因，仍使用原来的', async () => {
-    const { wrapper, card, selected } = await mountLoras({
-      listLoras: async () => structuredClone(LORAS),
-      selectLora: () => Promise.reject(new Error('加载 LoRA none 失败，仍使用 AIRI-v1/final_adapter')),
-    })
-    await card('不使用 LoRA').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('.message.error').text()).toBe('切换失败：加载 LoRA none 失败，仍使用 AIRI-v1/final_adapter')
-    expect(selected()).toEqual(['AIRI-v1 · 最终版'])
-    expect(card('3500').element.disabled).toBe(false)
-  })
-
-  it('查询失败时显示原因，点「刷新」重新查询', async () => {
-    const listLoras = vi.fn<() => Promise<ProviderLoras>>(async () => structuredClone(LORAS))
-    listLoras.mockRejectedValueOnce(new Error('连接失败'))
-    const { wrapper, selected } = await mountLoras({ listLoras })
-    expect(wrapper.text()).toContain('获取 LoRA 列表失败：连接失败')
-
-    await wrapper.findAll('.action-button').find((button) => button.text() === '刷新')!.trigger('click')
-    await flushPromises()
-    expect(wrapper.text()).not.toContain('获取 LoRA 列表失败')
-    expect(selected()).toEqual(['AIRI-v1 · 最终版'])
-  })
-
-  it('不支持 LoRA 的 provider 没有这一栏', async () => {
-    const wrapper = mount(ProviderDetail, { props: { providerId: 'index-tts' } })
-    await flushPromises()
-    expect(wrapper.findAll('.panel-title').map((title) => title.text())).not.toContain('LoRA')
-    expect(wrapper.find('.lora-card').exists()).toBe(false)
   })
 })

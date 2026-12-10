@@ -68,7 +68,7 @@ function undo(batch: string) {
     <label class="toggle-setting">
       <span class="setting-label">
         <span>自动整理</span>
-        <span class="setting-desc">记忆有较多变化时（每天最多一次），由对话模型合并重复与矛盾的记忆、把多次出现的情景归纳为习惯、改写含糊的表述、归档已失效的记忆。固定的记忆不会被整理</span>
+        <span class="setting-desc">记忆有较多变化时（每天最多一次），由记忆整理模型（在「模型」页设置，默认是对话模型）合并重复与矛盾的记忆、把多次出现的情景归纳为习惯、改写含糊的表述、归档已失效的记忆。固定的记忆不会被整理</span>
       </span>
       <span class="switch">
         <input v-model="memoryStore.autoConsolidate" type="checkbox" />

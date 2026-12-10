@@ -208,12 +208,24 @@ function triggerLabel(entry: ProactiveLogEntry): string {
               <span>{{ trigger.label }}</span>
               <span class="setting-desc">{{ trigger.description }}</span>
             </span>
+            <!-- 和开关放在同一行；按钮在 label 里，点它不会切换开关 -->
+            <button
+              v-if="trigger.kind === 'speech'"
+              type="button"
+              class="try-button"
+              :disabled="!canTry"
+              title="跳过时机开关、安静时段与频率限制，马上走一遍判断与生成"
+              @click.prevent="tryTrigger(trigger.id)"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" /></svg>
+              试一下
+            </button>
             <span class="switch">
               <input v-model="settings.triggers[trigger.id]" type="checkbox" />
               <span class="switch-track" />
             </span>
           </label>
-          <div v-if="TIME_FIELDS[trigger.id] || minuteField(trigger.id) || trigger.kind === 'speech'" class="trigger-extra">
+          <div v-if="TIME_FIELDS[trigger.id] || minuteField(trigger.id)" class="trigger-extra">
             <template v-if="TIME_FIELDS[trigger.id]">
               <span>时间</span>
               <input v-model="settings[TIME_FIELDS[trigger.id]!]" class="time-field" type="time" />
@@ -230,16 +242,6 @@ function triggerLabel(entry: ProactiveLogEntry): string {
               />
               <span>分钟后提醒</span>
             </template>
-            <button
-              v-if="trigger.kind === 'speech'"
-              type="button"
-              class="try-button"
-              :disabled="!canTry"
-              title="跳过时机开关、安静时段与频率限制，马上走一遍判断与生成"
-              @click="tryTrigger(trigger.id)"
-            >
-              试一下
-            </button>
           </div>
         </div>
       </div>
@@ -297,7 +299,7 @@ function triggerLabel(entry: ProactiveLogEntry): string {
         <span class="tile-title">记录</span>
         <button v-if="proactiveStore.log.length" type="button" class="reset-button" @click="proactiveStore.clearLog()">清空</button>
       </header>
-      <p v-if="!proactiveStore.log.length" class="setting-desc">还没有记录。每次时机到了，这里会记下说了什么，或者为什么没说</p>
+      <p v-if="!proactiveStore.log.length" class="setting-empty">还没有记录。每次时机到了，这里会记下说了什么，或者为什么没说</p>
       <ul v-else class="log-list">
         <li v-for="(entry, index) in proactiveStore.log" :key="index" class="log-entry" :class="entry.outcome">
           <div class="log-head">
@@ -364,12 +366,23 @@ function triggerLabel(entry: ProactiveLogEntry): string {
   gap: 12px;
 }
 
+/* 分组标题（时间、事件……）：后面拖一条分隔线 */
 .group-title {
-  margin: 0;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 4px 0 0;
   font-size: 11px;
   font-weight: 700;
   color: var(--mint);
   letter-spacing: 0.08em;
+}
+
+.group-title::after {
+  flex: 1;
+  height: 1px;
+  content: '';
+  background: linear-gradient(90deg, rgb(52 211 153 / 30%), rgb(255 255 255 / 4%));
 }
 
 .trigger-row {
@@ -378,24 +391,39 @@ function triggerLabel(entry: ProactiveLogEntry): string {
   gap: 6px;
 }
 
+/* 「试一下」：开关左边的小按钮 */
 .try-button {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 4px;
+  align-items: center;
+  padding: 4px 10px 4px 8px;
   margin-left: auto;
-  padding: 4px 10px;
   font: inherit;
   font-size: 11px;
-  color: rgb(255 255 255 / 70%);
+  color: rgb(255 255 255 / 60%);
+  white-space: nowrap;
   cursor: pointer;
-  background: transparent;
-  border: 1px solid rgb(255 255 255 / 15%);
+  background: rgb(255 255 255 / 4%);
+  border: 1px solid rgb(255 255 255 / 12%);
   border-radius: 999px;
   transition:
     color 0.2s,
+    background 0.2s,
     border-color 0.2s;
+}
+
+.try-button svg {
+  width: 10px;
+  height: 10px;
+  fill: currentcolor;
+  stroke: none;
 }
 
 .try-button:hover:not(:disabled) {
   color: var(--mint);
-  border-color: var(--mint);
+  background: rgb(52 211 153 / 10%);
+  border-color: rgb(52 211 153 / 45%);
 }
 
 .try-button:disabled {

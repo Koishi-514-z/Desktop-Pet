@@ -397,11 +397,23 @@ svg {
 }
 
 .panel-title {
+  display: flex;
+  gap: 6px;
+  align-items: center;
   margin: 0;
   font-size: 12px;
   font-weight: 600;
   color: rgb(255 255 255 / 85%);
   letter-spacing: 0.04em;
+}
+
+.panel-title::before {
+  flex-shrink: 0;
+  width: 3px;
+  height: 12px;
+  content: '';
+  background: linear-gradient(180deg, #409eff, #8a5cff);
+  border-radius: 2px;
 }
 
 .panel-head .panel-title {
@@ -684,19 +696,6 @@ svg {
   box-shadow: 0 4px 14px rgb(64 158 255 / 18%);
 }
 
-/* LoRA：切换时其他卡片都不能点 */
-.lora-card:disabled {
-  cursor: progress;
-}
-
-.lora-card:disabled:not(.switching) {
-  opacity: 0.5;
-}
-
-.lora-card.switching {
-  border-color: rgb(64 158 255 / 45%);
-}
-
 /* 声线：服务端切换音色时其他卡片都不能点 */
 .voice-card.locked {
   cursor: progress;
@@ -964,7 +963,7 @@ svg {
   gap: 8px;
   align-items: center;
   padding: 8px 10px;
-  background: rgb(40 40 48 / 88%);
+  background: rgb(34 38 50 / 88%);
   border: 1px solid rgb(255 255 255 / 8%);
   border-radius: 12px;
   -webkit-backdrop-filter: blur(10px);

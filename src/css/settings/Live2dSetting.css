@@ -360,6 +360,10 @@ svg {
   --tone: #5ad69a;
 }
 
+.feature.coral {
+  --tone: #ff8a65;
+}
+
 .feature-row {
   display: flex;
   gap: 12px;
@@ -1060,6 +1064,44 @@ svg {
 .motion-group-count {
   font-size: 10px;
   color: rgb(255 255 255 / 40%);
+}
+
+/* 通用动作（原子动作）：与下面模型自带的动作组隔开 */
+.atomic-motions {
+  margin-bottom: 12px;
+}
+
+.atomic-motion-category {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.atomic-motion-category-name {
+  flex-shrink: 0;
+  width: 64px;
+  font-size: 11px;
+  color: rgb(255 255 255 / 40%);
+}
+
+.atomic-motion-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.atomic-motion-list .text-button svg {
+  fill: currentColor;
+}
+
+.atomic-motion-list .text-button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.atomic-motion-list .text-button:disabled:hover {
+  color: rgb(255 255 255 / 60%);
+  background: transparent;
 }
 
 .hit-list {

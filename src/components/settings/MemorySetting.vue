@@ -6,6 +6,7 @@ import { categoryLabel, DEFAULT_WEIGHTS } from '@/memory/types'
 import { useMemoryStore } from '@/stores/memory'
 import { useProvidersStore } from '@/stores/providers'
 import { supportsEmbedding } from '@/utils/llm'
+import ModelPicker from './ModelPicker.vue'
 import MemoryHistory from './memory/MemoryHistory.vue'
 import MemoryLibrary from './memory/MemoryLibrary.vue'
 import MemoryMaintenance from './memory/MemoryMaintenance.vue'
@@ -33,9 +34,10 @@ const embeddingModelId = computed({
   },
 })
 
-// 优先列出看起来是向量模型的模型
+const embeddingProvider = computed(() => providersStore.getProviderById(embeddingProviderId.value))
+// 点开下拉框时列出的模型：只列向量模型（看名称），一个都认不出时列出全部
 const embeddingModelOptions = computed(() => {
-  const models = providersStore.getProviderById(embeddingProviderId.value)?.models ?? []
+  const models = embeddingProvider.value?.models ?? []
   const embeddings = models.filter((model) => /embed|bge|m3e|gte|bce|e5/i.test(model.id))
   return embeddings.length ? embeddings : models
 })
@@ -116,7 +118,7 @@ onMounted(async () => {
       <label class="toggle-setting">
         <span class="setting-label">
           <span>自动记忆</span>
-          <span class="setting-desc">每轮对话后，由对话模型从中提取值得记住的信息（类别、重要程度），并与已有记忆去重、合并。每轮会多一次模型调用，有新信息且记忆库中有相似记忆时再多一次</span>
+          <span class="setting-desc">每轮对话后，由记忆提取模型（在「模型」页设置，默认是对话模型）从中提取值得记住的信息（类别、重要程度），并与已有记忆去重、合并。每轮会多一次模型调用，有新信息且记忆库中有相似记忆时再多一次</span>
         </span>
         <span class="switch">
           <input v-model="memoryStore.autoMemorize" type="checkbox" :disabled="!memoryStore.available" />
@@ -146,16 +148,18 @@ onMounted(async () => {
             <span class="setting-desc">用于判断语义相关性，如 text-embedding-3-small、bge-m3。未配置时只按关键词匹配</span>
           </div>
           <div class="row">
-            <select v-model="embeddingProviderId" class="field">
+            <select v-model="embeddingProviderId" class="field" aria-label="长期记忆向量模型的服务商">
               <option value="">不使用（只按关键词匹配）</option>
               <option v-for="provider in embeddingProviders" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
             </select>
-            <template v-if="memoryStore.embeddingModel">
-              <input v-model.lazy="embeddingModelId" class="field" list="embedding-models" placeholder="模型 ID" />
-              <datalist id="embedding-models">
-                <option v-for="model in embeddingModelOptions" :key="model.id" :value="model.id">{{ model.name }}</option>
-              </datalist>
-            </template>
+            <ModelPicker
+              v-if="memoryStore.embeddingModel"
+              :key="embeddingProviderId"
+              v-model="embeddingModelId"
+              :models="embeddingModelOptions"
+              :ratings="embeddingProvider?.ratings"
+              label="长期记忆使用的向量模型"
+            />
           </div>
           <span v-if="memoryStore.backfilling" class="setting-desc">正在为已有的记忆生成向量…</span>
           <span v-else-if="embeddingReady && memoryStore.stats?.missingEmbeddings" class="setting-desc warn">

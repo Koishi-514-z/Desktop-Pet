@@ -1,0 +1,287 @@
+/* 待办：概览、筛选按钮沿用 SceneSetting.css，这里是添加栏与任务列表 */
+
+.task-setting {
+  --text-dim: rgb(255 255 255 / 55%);
+
+  font-size: 13px;
+  color: #fff;
+}
+
+.overdue,
+.stat b.overdue {
+  color: #fca5a5;
+}
+
+.icon-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  transition:
+    color 0.15s,
+    background 0.15s;
+}
+
+.icon-button svg {
+  width: 14px;
+  height: 14px;
+}
+
+.icon-button:hover {
+  color: #fff;
+  background: rgb(255 255 255 / 8%);
+}
+
+.icon-button.danger:hover {
+  color: #ff8a8a;
+  background: rgb(255 107 107 / 14%);
+}
+
+/* ===== 输入 ===== */
+
+.quick-add,
+.edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.row.end {
+  justify-content: flex-end;
+}
+
+.label {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.field {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 12px;
+  color: #fff;
+  color-scheme: dark;
+  background: rgb(0 0 0 / 28%);
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 10px;
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.field:focus {
+  border-color: var(--mint);
+}
+
+.field:disabled {
+  opacity: 0.4;
+}
+
+.field.title {
+  padding: 9px 11px;
+  font-size: 13px;
+}
+
+.field.priority {
+  flex: 0 0 64px;
+}
+
+/* 添加栏里日期比时刻需要更多宽度，否则「年/月/日」会被日历图标挡住 */
+.quick-add .field.date {
+  flex-grow: 1.6;
+}
+
+textarea.field {
+  resize: vertical;
+}
+
+.field option {
+  color: #fff;
+  background: #1b1f29;
+}
+
+.add,
+.small {
+  flex-shrink: 0;
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+  background: rgb(255 255 255 / 8%);
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 10px;
+}
+
+.add,
+.small.primary {
+  color: #0d2a22;
+  background: var(--mint-grad);
+  border-color: transparent;
+}
+
+.add:disabled,
+.small:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+/* ===== 筛选 ===== */
+
+.view {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+}
+
+.count {
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.error {
+  margin: 0;
+  font-size: 12px;
+  color: #ffb4b4;
+}
+
+/* ===== 列表 ===== */
+
+.tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.task {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px 10px 10px 12px;
+  background: rgb(255 255 255 / 4%);
+  border: 1px solid rgb(255 255 255 / 7%);
+  border-left: 3px solid transparent;
+  border-radius: 12px;
+}
+
+.task.priority-high {
+  border-left-color: #f87171;
+}
+
+.task.priority-low {
+  border-left-color: rgb(255 255 255 / 15%);
+}
+
+.task.done .title {
+  color: var(--text-dim);
+  text-decoration: line-through;
+}
+
+/* 完成勾选：圆形，勾上后是薄荷绿的实心圆和白色的勾（不用系统自带的白色方框） */
+.check {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  cursor: pointer;
+  appearance: none;
+  background: transparent;
+  border: 1.5px solid rgb(255 255 255 / 35%);
+  border-radius: 50%;
+  transition:
+    border-color 0.2s,
+    background 0.2s,
+    box-shadow 0.2s;
+}
+
+.check:hover {
+  background: rgb(52 211 153 / 12%);
+  border-color: var(--mint);
+}
+
+.check:checked {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 12.5 4 4 8-9'/%3E%3C/svg%3E") center / 12px no-repeat,
+    var(--mint-grad);
+  border-color: transparent;
+  box-shadow: 0 2px 8px -2px rgb(52 211 153 / 60%);
+}
+
+.check:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgb(52 211 153 / 35%);
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.title {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.notes {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.tag {
+  color: #7dd3fc;
+}
+
+.actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.task:hover .actions,
+.task:focus-within .actions {
+  opacity: 1;
+}
+
+.edit {
+  flex: 1;
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+}

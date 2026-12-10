@@ -1,0 +1,312 @@
+/* 设置面板「角色状态」页及其子组件的共用样式（配合 SceneSetting.css、MemorySetting.css 使用） */
+
+.muted {
+  color: rgb(255 255 255 / 45%);
+}
+
+.dim {
+  opacity: 0.5;
+}
+
+/* 分块中的小标题 */
+.section-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: rgb(255 255 255 / 50%);
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: rgb(255 255 255 / 85%);
+  word-break: break-word;
+}
+
+/* ===== 键值列表 ===== */
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 14px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.facts dt {
+  color: rgb(255 255 255 / 50%);
+  white-space: nowrap;
+}
+
+.facts dd {
+  margin: 0;
+  line-height: 1.5;
+  color: rgb(255 255 255 / 88%);
+  word-break: break-word;
+}
+
+.facts dd.ok {
+  color: var(--mint);
+}
+
+/* ===== 0~100 的取值：填充表示现在，竖线表示基准或起点 ===== */
+
+.meters {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.meter {
+  display: grid;
+  grid-template-columns: 52px 1fr 28px minmax(0, 132px);
+  gap: 10px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.meter-label {
+  color: rgb(255 255 255 / 70%);
+}
+
+.meter-bar {
+  position: relative;
+  height: 8px;
+  background: rgb(255 255 255 / 8%);
+  border-radius: 4px;
+}
+
+.meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--mint-grad);
+  border-radius: 4px;
+  transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.meter-mark {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  margin-left: -1px;
+  background: rgb(255 255 255 / 75%);
+  border-radius: 1px;
+}
+
+.meter-value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.meter-note {
+  overflow: hidden;
+  font-size: 11px;
+  color: rgb(255 255 255 / 50%);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 明显偏离平时 */
+.meter-note.changed {
+  color: var(--sky);
+}
+
+/* ===== 一天的作息 ===== */
+
+.strip-wrap {
+  position: relative;
+}
+
+.day-strip {
+  display: flex;
+  height: 26px;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.strip-part {
+  min-width: 0;
+  cursor: default;
+  box-shadow: inset -1px 0 0 rgb(0 0 0 / 35%);
+  opacity: 0.5;
+  transition: opacity 0.2s;
+}
+
+.strip-part:hover,
+.strip-part.current {
+  opacity: 1;
+}
+
+.strip-part.current {
+  box-shadow: inset 0 0 0 2px #fff;
+}
+
+.phase-late {
+  background: #4f46e5;
+}
+
+.phase-morning {
+  background: #fdba74;
+}
+
+.phase-day {
+  background: #38bdf8;
+}
+
+.phase-evening {
+  background: #fb7185;
+}
+
+.phase-night {
+  background: #a78bfa;
+}
+
+.strip-now {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 2px;
+  margin-left: -1px;
+  pointer-events: none;
+  background: #fff;
+  border-radius: 1px;
+  box-shadow: 0 0 6px rgb(255 255 255 / 70%);
+}
+
+.strip-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: rgb(255 255 255 / 40%);
+}
+
+/* ===== 一天中各小时出现的次数 ===== */
+
+.histogram {
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  gap: 2px;
+  align-items: end;
+  height: 56px;
+}
+
+.hist-bar {
+  min-height: 2px;
+  background: rgb(255 255 255 / 16%);
+  border-radius: 2px 2px 0 0;
+}
+
+.hist-bar.usual {
+  background: var(--mint);
+}
+
+.hist-bar.now {
+  box-shadow: 0 0 0 1px #fff;
+}
+
+/* ===== 条目列表：心得、回忆、喜好、对话摘录 ===== */
+
+.entry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 300px;
+  padding: 0;
+  margin: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.entry {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  font-size: 13px;
+  background: rgb(255 255 255 / 4%);
+  border-radius: 10px;
+}
+
+.entry-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.entry-text {
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.entry-meta {
+  font-size: 11px;
+  color: rgb(255 255 255 / 45%);
+}
+
+.chip.like {
+  color: #6ee7b7;
+  background: rgb(52 211 153 / 14%);
+}
+
+.chip.dislike {
+  color: #fca5a5;
+  background: rgb(248 113 113 / 14%);
+}
+
+.chip.strong {
+  font-weight: 700;
+}
+
+.chip.warn {
+  color: #fbbf24;
+  background: rgb(251 191 36 / 12%);
+}
+
+.chip.plain {
+  color: rgb(255 255 255 / 65%);
+  background: rgb(255 255 255 / 7%);
+}
+
+/* ===== 交给角色的说明、原始数据 ===== */
+
+.preview {
+  max-height: 380px;
+  padding: 10px 12px;
+  margin: 0;
+  overflow-y: auto;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.65;
+  color: rgb(255 255 255 / 85%);
+  word-break: break-word;
+  white-space: pre-wrap;
+  background: rgb(0 0 0 / 25%);
+  border-radius: 10px;
+}
+
+.preview.code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.raw summary {
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.raw[open] summary {
+  margin-bottom: 10px;
+}

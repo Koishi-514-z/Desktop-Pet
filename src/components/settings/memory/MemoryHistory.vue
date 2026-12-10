@@ -92,7 +92,7 @@ onMounted(load)
 
     <span class="setting-desc">同一轮对话或同一次整理产生的变动会一起撤销；之后又被修改过的记忆，需要先撤销之后的变动</span>
     <span v-if="error" class="setting-desc warn">{{ error }}</span>
-    <p v-if="groups.length === 0" class="setting-desc">还没有变动记录</p>
+    <p v-if="groups.length === 0" class="setting-empty">还没有变动记录</p>
 
     <ul class="memories">
       <li v-for="group in groups" :key="group.key" class="batch" :class="{ undone: isUndone(group) }">

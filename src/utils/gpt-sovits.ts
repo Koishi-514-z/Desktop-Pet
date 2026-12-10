@@ -8,7 +8,7 @@ import { createSerialRunner } from '@/utils/serial'
 /**
  * 本地部署的 GPT-SoVITS（deploy_api.py）：语音合成，音色的查询、切换、导入、移除。
  *
- * 语音合成与 OpenAI 兼容，其余与另外两个本地服务（IndexTTS、CosyVoice）不同：
+ * 语音合成与 OpenAI 兼容，其余与另一个本地服务 IndexTTS 不同：
  * - 只有一个模型。音色 = 一对 GPT + SoVITS 权重 + 一段参考音频，显存中只保留一个，换音色时服务端要重新加载权重；
  * - 导入音色不上传文件，填的是服务端项目内的文件路径；
  * - 切换、导入、移除与合成都在同一个线程上逐个执行；
@@ -108,7 +108,7 @@ export function createGptSovitsSpeechModel(provider: Provider): SpeechModelV3 {
   }
 }
 
-// 与本地的 CosyVoice 默认用同一个端口，哪个启动了就连到哪个，所以要认出对面是不是 GPT-SoVITS
+// 这个端口上运行的可能是别的本地服务，所以要认出对面是不是 GPT-SoVITS
 
 /** /models 返回的模型是不是 GPT-SoVITS 的 */
 export function isGptSovitsModel(model: { owned_by?: string }): boolean {

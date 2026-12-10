@@ -8,6 +8,7 @@ import { useKnowledgeStore } from '@/stores/knowledge'
 import { useMemoryStore } from '@/stores/memory'
 import { useProvidersStore } from '@/stores/providers'
 import { supportsEmbedding } from '@/utils/llm'
+import ModelPicker from './ModelPicker.vue'
 
 const knowledgeStore = useKnowledgeStore()
 const memoryStore = useMemoryStore()
@@ -33,8 +34,10 @@ const embeddingModelId = computed({
     if (knowledgeStore.embeddingModel) knowledgeStore.embeddingModel = { ...knowledgeStore.embeddingModel, modelId: modelId.trim() }
   },
 })
+const embeddingProvider = computed(() => providersStore.getProviderById(embeddingProviderId.value))
+// 点开下拉框时列出的模型：只列向量模型（看名称），一个都认不出时列出全部
 const embeddingModelOptions = computed(() => {
-  const models = providersStore.getProviderById(embeddingProviderId.value)?.models ?? []
+  const models = embeddingProvider.value?.models ?? []
   const embeddings = models.filter((model) => /embed|bge|m3e|gte|bce|e5/i.test(model.id))
   return embeddings.length ? embeddings : models
 })
@@ -184,7 +187,7 @@ function vectorStatus(document: KnowledgeDocument): string {
       </div>
     </section>
 
-    <p v-if="!knowledgeStore.available" class="knowledge-note">知识库需要在桌面应用中使用</p>
+    <p v-if="!knowledgeStore.available" class="setting-desc warn">知识库需要在桌面应用中使用</p>
 
     <!-- 向量模型 -->
     <section class="tile">
@@ -198,16 +201,18 @@ function vectorStatus(document: KnowledgeDocument): string {
           <span class="setting-desc">用于按语义检索，如 text-embedding-3-small、bge-m3；没有时只按关键词检索。换了模型后会为所有片段重新生成向量</span>
         </div>
         <div class="row">
-          <select v-model="embeddingProviderId" class="field">
+          <select v-model="embeddingProviderId" class="field" aria-label="知识库向量模型的服务商">
             <option value="">与长期记忆相同（{{ memoryModelLabel }}）</option>
             <option v-for="provider in embeddingProviders" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
           </select>
-          <template v-if="knowledgeStore.embeddingModel">
-            <input v-model.lazy="embeddingModelId" class="field" list="knowledge-embedding-models" placeholder="模型 ID" />
-            <datalist id="knowledge-embedding-models">
-              <option v-for="model in embeddingModelOptions" :key="model.id" :value="model.id">{{ model.name }}</option>
-            </datalist>
-          </template>
+          <ModelPicker
+            v-if="knowledgeStore.embeddingModel"
+            :key="embeddingProviderId"
+            v-model="embeddingModelId"
+            :models="embeddingModelOptions"
+            :ratings="embeddingProvider?.ratings"
+            label="知识库使用的向量模型"
+          />
         </div>
         <span v-if="knowledgeStore.indexing" class="setting-desc">
           正在生成向量… {{ knowledgeStore.indexing.done }}/{{ knowledgeStore.indexing.total }}
@@ -232,7 +237,7 @@ function vectorStatus(document: KnowledgeDocument): string {
           <button class="reset-button" type="button" :disabled="searching || !query.trim()" @click="runSearch">{{ searching ? '检索中…' : '检索' }}</button>
         </div>
         <span v-if="searchNote" class="setting-desc warn">{{ searchNote }}</span>
-        <p v-if="hits && hits.length === 0" class="knowledge-note">没有找到相关的内容</p>
+        <p v-if="hits && hits.length === 0" class="setting-empty">没有找到相关的内容</p>
         <ol v-if="hits?.length" class="hits">
           <li v-for="hit in hits" :key="hit.chunkId" class="hit">
             <div class="hit-head">
@@ -283,7 +288,7 @@ function vectorStatus(document: KnowledgeDocument): string {
         <span class="tile-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6" /></svg></span>
         <span class="tile-title">文档</span>
       </header>
-      <p v-if="actionError" class="knowledge-note warn">{{ actionError }}</p>
+      <p v-if="actionError" class="setting-desc warn">{{ actionError }}</p>
       <ul class="documents">
         <li v-for="document in knowledgeStore.documents" :key="document.id" class="document">
           <div class="document-main">
@@ -320,16 +325,6 @@ function vectorStatus(document: KnowledgeDocument): string {
 <style scoped src="../../css/settings/SceneSetting.css"></style>
 <style scoped src="../../css/settings/MemorySetting.css"></style>
 <style scoped>
-.knowledge-note {
-  margin: 0;
-  font-size: 12px;
-  color: rgb(255 255 255 / 45%);
-}
-
-.knowledge-note.warn {
-  color: #ffb3c0;
-}
-
 .progress {
   display: inline-block;
   width: 120px;

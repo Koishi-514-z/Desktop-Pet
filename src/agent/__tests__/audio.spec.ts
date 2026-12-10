@@ -24,7 +24,7 @@ vi.mock('@/audio/transcribe', async (importOriginal) => ({
   decodeAudio: vi.fn(async () => new Float32Array(10 * 16000).fill(0.1)),
 }))
 vi.mock('@/stores/transcription', () => ({ useTranscriptionStore: () => ({ transcribeClip: mocks.transcribeClip }) }))
-vi.mock('@/stores/agent', () => ({ useAgentStore: () => ({ resolveAudioModel: () => mocks.audioModel }) }))
+vi.mock('@/stores/models', () => ({ useModelsStore: () => ({ resolveModel: (role: string) => (role === 'audio' ? mocks.audioModel : null) }) }))
 
 import { audioSkill } from '@/agent/skills/audio'
 
@@ -95,7 +95,7 @@ describe('音频理解', () => {
     })
 
     mocks.audioModel = textModel('', true)
-    await expect(run('listen_to_audio', { question: '这是什么' }, withAudio)).rejects.toThrow('设置 → Skills')
+    await expect(run('listen_to_audio', { question: '这是什么' }, withAudio)).rejects.toThrow('设置 → 模型')
   })
 
   it('对话中没有音频时说明需要先发送；可以指定更早的音频 id', async () => {

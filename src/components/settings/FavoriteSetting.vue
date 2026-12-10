@@ -183,10 +183,10 @@ function formatTime(time: number): string {
     <p v-if="loadError" class="favorite-error">{{ loadError }}</p>
     <p v-if="playError" class="favorite-error">{{ playError }}</p>
 
-    <p v-if="favoritesStore.loaded && favoritesStore.items.length === 0" class="favorite-empty">
+    <p v-if="favoritesStore.loaded && favoritesStore.items.length === 0" class="favorite-empty setting-empty roomy">
       还没有收藏。桌宠说话时，字幕右上角有「收藏」按钮
     </p>
-    <p v-else-if="favoritesStore.items.length && visibleItems.length === 0" class="favorite-empty">没有找到包含「{{ query }}」的收藏</p>
+    <p v-else-if="favoritesStore.items.length && visibleItems.length === 0" class="favorite-empty setting-empty roomy">没有找到包含「{{ query }}」的收藏</p>
 
     <ul v-if="visibleItems.length" class="favorite-list" @dragover.prevent @drop="onDrop">
       <li
@@ -293,19 +293,10 @@ function formatTime(time: number): string {
   border-color: rgb(255 255 255 / 30%);
 }
 
-.favorite-empty,
 .favorite-error {
   margin: 0;
   font-size: 12px;
   text-align: center;
-}
-
-.favorite-empty {
-  padding: 24px 0;
-  color: rgb(255 255 255 / 40%);
-}
-
-.favorite-error {
   color: #ffb3c0;
 }
 

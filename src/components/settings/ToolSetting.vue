@@ -192,7 +192,7 @@ onMounted(async () => {
       <span v-if="!filesAvailable" class="setting-desc warn">本地文件操作需要在桌面应用中使用</span>
 
       <ul class="roots">
-        <li v-if="toolsStore.fileRoots.length === 0" class="setting-desc">还没有授权任何文件夹</li>
+        <li v-if="toolsStore.fileRoots.length === 0" class="setting-empty">还没有授权任何文件夹</li>
         <li v-for="root in toolsStore.fileRoots" :key="root.path" class="root">
           <span class="root-text">
             <span>{{ root.name }}</span>
@@ -228,8 +228,8 @@ onMounted(async () => {
         <span class="tile-title">文件操作记录</span>
       </header>
 
-      <p v-if="toolsStore.fileHistory.length === 0" class="setting-desc">还没有整理、移动或写入过文件</p>
-      <ul class="roots">
+      <p v-if="toolsStore.fileHistory.length === 0" class="setting-empty">还没有整理、移动或写入过文件</p>
+      <ul v-else class="roots">
         <li v-for="operation in toolsStore.fileHistory" :key="operation.id" class="root" :class="{ undone: operation.undone }">
           <span class="root-text">
             <span>{{ operation.description }}</span>
@@ -255,7 +255,7 @@ onMounted(async () => {
       </header>
 
       <span class="setting-desc">
-        「运行脚本」技能可以运行上面授权文件夹中的脚本（.py、.js、.ps1、.bat、.cmd、.sh），也可以直接运行一段临时的代码（不保存到你的文件夹，工作目录在授权文件夹内）。每次运行前都会展示命令与完整代码，经你同意后才会运行；脚本以你的身份运行，产生的改动无法撤销。不需要时可以在 Skills 页禁用。
+        「运行脚本」技能可以运行上面授权文件夹中的脚本（.py、.js、.ps1、.bat、.cmd、.sh），也可以直接运行一段临时的代码（不保存到你的文件夹，工作目录在授权文件夹内）。每次运行前都会展示命令与完整代码，经你同意后才会运行；脚本以你的身份运行，产生的改动无法撤销。不需要时可以在「技能」页禁用。
       </span>
       <template v-if="toolsStore.scriptRuntimes.length">
         <span class="list-label">本机的解释器</span>
@@ -270,7 +270,7 @@ onMounted(async () => {
       </template>
 
       <span class="list-label">最近运行</span>
-      <p v-if="toolsStore.scriptHistory.length === 0" class="setting-desc">还没有运行过脚本</p>
+      <p v-if="toolsStore.scriptHistory.length === 0" class="setting-empty">还没有运行过脚本</p>
       <ul v-else class="roots">
         <li v-for="run in toolsStore.scriptHistory" :key="run.id" class="root" :title="run.command">
           <span class="root-text">
@@ -334,7 +334,7 @@ onMounted(async () => {
 
 .field option {
   color: #fff;
-  background: #1e1e22;
+  background: #1b1f29;
 }
 
 .row {

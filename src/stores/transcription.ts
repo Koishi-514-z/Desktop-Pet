@@ -109,7 +109,7 @@ export const useTranscriptionStore = defineStore('transcription', () => {
    */
   async function transcribeClip(audio: Uint8Array, abortSignal?: AbortSignal): Promise<ClipTranscript> {
     const provider = providersStore.getCurrentASRProvider()
-    if (!provider) throw new Error('还没有配置语音识别：请先在 设置 → Provider 中添加语音识别服务，并设为当前使用')
+    if (!provider) throw new Error('还没有配置语音识别：请先在 设置 → 服务商 中添加语音识别服务，并设为当前使用')
     const model = resolveTranscriptionModel(provider)
     const timeout = AbortSignal.timeout(CLIP_TIMEOUT)
     const { text, segments, durationInSeconds } = await transcribeAudio({

@@ -2,14 +2,16 @@ import { createQueue, createParallelSequencedQueue, type HandlerContext } from "
 import type { GeneratedAudioFile } from "ai"
 import { ref } from "vue"
 import { encodeWav, VOICE_SAMPLE_RATE, VoiceActivityDetector, type VoiceActivityOptions } from "@/utils/voice-activity"
-import { EMOTION_TAG_REGEX, normalizeEmotionTag, stripEmotionTags } from "@/utils/emotion-tags"
+import { EMOTION_TAG_REGEX, normalizeEmotionTag } from "@/utils/emotion-tags"
+import { stripReplyTags } from "@/utils/motion-tags"
+import type { SpeechCue } from "@/utils/speech-cues"
 
 /**
  * 桌宠的语音管线（由 Stage 组装）：
  *
  * 输入：麦克风 → voiceDetectingQueue（检测出一句句话）→ transcriptionQueue（并行识别、按顺序输出文字）→ 发送给对话
  * 输出：对话的流式回复 → textProcessingQueue（切分语句与情绪标记）→ speechGeneratingQueue（并行合成、按顺序输出语音）
- *      → audioPlayingQueue（依次播放，处理情绪与结束标记）
+ *      → audioPlayingQueue（依次播放，播放到情绪标签、动作标签的位置时换表情、做动作；处理结束标记）
  */
 
 // ===== 输入：语音识别 =====
@@ -114,20 +116,20 @@ export function useTranscriptionQueue() {
 const END_OF_REPLY = Symbol('end-of-reply')
 
 // 在 speechGeneratingQueue / audioPlayingQueue 中流转的条目：
-// 'speech' 为待合成语音的文本（其中保留着情绪标签，合成前按服务商决定是否去掉），'emotion'/'end' 为情绪标签/结束标记，
-// 二者会按原始顺序依次向下传递，最终在 audioPlayingQueue 中处理
+// 'speech' 为待合成语音的文本，其中保留着情绪标签与动作标签：合成前取出两种标签在句中的位置（见 utils/speech-cues.ts），
+// 去掉动作标签，情绪标签按服务商决定是否去掉；'end' 为结束标记。二者按原始顺序依次向下传递，最终在 audioPlayingQueue 中处理
 export type SpeechQueueItem =
   // context：这一轮回复中这句话之前的内容，念的语言与显示的不同、需要翻译时用来保持译文连贯；
   // owner：这句话所属的回复（会话中的消息），合成的语音记在它名下，以便在字幕上收藏
   | { type: 'speech', text: string, context?: string, owner?: object }
-  | { type: 'emotion', emotion: string }
   | { type: 'end' }
 
-// speechGeneratingQueue 的输出：'speech' 文本会被替换为合成后的音频，
-// 'emotion'/'end' 标记原样传递
+// speechGeneratingQueue 的输出：'speech' 文本会被替换为合成后的音频，cues 为这句话中的情绪标签与动作标签
+// （播放到对应的进度时换表情、做动作）；没有要念的内容或合成失败、但有标签时替换为 'cues'，
+// 按估计的朗读时长 durationMs 依次触发。'end' 标记原样传递
 export type PlaybackItem =
-  | { type: 'audio', audio: GeneratedAudioFile }
-  | { type: 'emotion', emotion: string }
+  | { type: 'audio', audio: GeneratedAudioFile, cues?: SpeechCue[] }
+  | { type: 'cues', cues: SpeechCue[], durationMs: number }
   | { type: 'end' }
 
 // 句末：句末标点，用于将文本切分为完整语句后再输出，避免下游（如语音合成）收到语义不完整的片段。
@@ -138,14 +140,16 @@ const SENTENCE_END_REGEX = /[。！？；…!?;]+[”’"'」』）)\]]*/g
 // 避免语音合成收到「嗯。」「好的！」这样零碎的片段，读起来一顿一顿的
 export const MIN_SENTENCE_LENGTH = 60
 
-/** 句子的长度：不算情绪标签、标点、符号与空白 */
+/** 句子的长度：不算情绪标签、动作标签、标点、符号与空白 */
 export function sentenceLength(text: string): number {
-  return stripEmotionTags(text).replace(/[\s\p{P}\p{S}]/gu, '').length
+  return stripReplyTags(text).replace(/[\s\p{P}\p{S}]/gu, '').length
 }
 
 // 文本处理队列：从流式接收到的文本中找出 [happy] 这样的情绪标签，
 // 再按句末标点将文本切分为完整语句（太短的与下一句合并），依次 emit 'text'（语句）与 'emotion'（标签名，英文小写）事件。
-// 标签在 emit 'emotion' 之后仍留在语句中，交给语音合成（支持标签的服务商据此调整语气、发出笑声或停顿）。
+// 标签在 emit 'emotion' 之后仍以统一的写法留在语句中它所在的位置：合成语音时再按句中位置取出，播放到那里时换表情
+// （见 utils/speech-cues.ts，Stage 不使用 'emotion' 事件），同时交给语音合成（支持标签的服务商据此调整语气、发出笑声或停顿）。
+// {nod} 这样的动作标签不在这里处理，同样原样留在语句中它所在的位置。
 // endQueue 之后，输出剩余的所有文本（无论是否构成完整语句、是否够长）并 emit 'end'
 export function useTextProcessingQueue() {
   // 尚未处理的文本缓冲区，可能包含不完整的标签
@@ -276,7 +280,7 @@ export function useSpeechGeneratingQueue() {
   }
 }
 
-// 音频播放队列：依次播放音频，并在情绪/结束标记到达时按顺序处理（如切换表情/动作）
+// 音频播放队列：依次播放音频（播放到情绪标签、动作标签的位置时换表情、做动作），并在结束标记到达时按顺序处理
 export function useAudioPlayingQueue() {
   const queue = createQueue<PlaybackItem>({
     handlers: [],

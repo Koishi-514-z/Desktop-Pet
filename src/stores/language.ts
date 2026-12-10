@@ -1,10 +1,8 @@
 import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed } from 'vue'
-import { useAgentStore } from '@/stores/agent'
-import { useProvidersStore } from '@/stores/providers'
+import { useModelsStore } from '@/stores/models'
 import { buildReplyLanguagePrompt, needsSpeechTranslation, translateForSpeech } from '@/utils/language'
-import { resolveLanguageModel } from '@/utils/llm'
 
 /**
  * 桌宠回复的语言。用户自己输入的内容不受影响。
@@ -12,8 +10,7 @@ import { resolveLanguageModel } from '@/utils/llm'
  * - 念的语言：语音合成使用的语言，与显示语言不同时，每句话合成语音前先翻译；为空时与显示的内容相同
  */
 export const useLanguageStore = defineStore('language', () => {
-  const providersStore = useProvidersStore()
-  const agentStore = useAgentStore()
+  const modelsStore = useModelsStore()
 
   const displayLanguage = useLocalStorage('settings/language/display', '')
   const speechLanguage = useLocalStorage('settings/language/speech', '')
@@ -31,8 +28,7 @@ export const useLanguageStore = defineStore('language', () => {
   async function toSpeechText(text: string, options: { context?: string, abortSignal?: AbortSignal } = {}): Promise<string> {
     if (!translatesSpeech.value) return text
 
-    const provider = providersStore.getCurrentLLMProvider()
-    const model = agentStore.resolveRouterModel() ?? (provider ? resolveLanguageModel(provider) : undefined)
+    const model = modelsStore.tryResolveModel('speechTranslation')
     if (!model) return text
 
     try {

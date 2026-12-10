@@ -111,6 +111,12 @@ export function normalizeEmotionTag(name: string): string {
   return name.trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
+/** 文本中用到的情绪标签：统一为英文小写，按出现的顺序，不重复 */
+export function extractEmotionTags(text: string): string[] {
+  const tags = Array.from(text.matchAll(new RegExp(TAG_PATTERN, 'gi')), (match) => normalizeEmotionTag(match[1]!))
+  return [...new Set(tags)]
+}
+
 /**
  * 去掉文本中的情绪标签，供对话框、字幕显示与不支持标签的语音合成使用。
  * 标签两边原本都有空格时（如英文 "I think [pause] you're right"）留下一个空格，否则连同空格一起去掉。

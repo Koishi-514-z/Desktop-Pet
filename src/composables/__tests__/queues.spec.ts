@@ -31,11 +31,23 @@ const texts = (events: QueueEvent[]) => events.filter((event) => event[0] === 't
 const long = (head: string, filler = '啊') => head + filler.repeat(Math.max(0, MIN_SENTENCE_LENGTH - sentenceLength(head)))
 
 describe('文本处理队列', () => {
-  it('句子的长度不算情绪标签、标点、符号与空白', () => {
+  it('句子的长度不算情绪标签、动作标签、标点、符号与空白', () => {
     expect(sentenceLength('嗯。')).toBe(1)
     expect(sentenceLength('早上好呀～')).toBe(4)
     expect(sentenceLength('Hello, world!')).toBe(10)
     expect(sentenceLength('[happy]嗯。[short pause]')).toBe(1)
+    expect(sentenceLength('{nod, smile}嗯。{head_tilt}')).toBe(1)
+  })
+
+  it('动作标签分段到达时原样留在语句中它所在的位置，句末之后的标签归到下一句', async () => {
+    const park = long('今天我们去公园散步吧')
+    const rain = long('不过下雨了就算了吧')
+    expect(await process(`{nod, sm`, `ile}${park}。{head`, `_tilt}${rain}`, '。{nod}')).toEqual([
+      ['text', `{nod, smile}${park}。`],
+      ['text', `{head_tilt}${rain}。`],
+      ['text', '{nod}'],
+      ['end'],
+    ])
   })
 
   it('够长的句子遇到句末标点就输出', async () => {

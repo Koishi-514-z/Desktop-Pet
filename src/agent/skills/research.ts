@@ -50,7 +50,7 @@ export const researchSkill: Skill = {
   instructions: `- 用户要调研、研究、系统地对比，或者了解一个领域的现状，并且需要有出处的结论时，用 deep_research；只查一个简单的事实或一条新闻时用网页搜索，不要用深度研究。
 - topic 写清楚研究对象、范围（时间、地区、领域）与用户的目的，把对话中提到的要求都写进去；用户特别关心的方面写进 focus。主题太宽泛、又无法从对话推断用户想了解什么时，先用 ask_user 问一个问题（给出几个方向作为选项），否则直接开始。
 - depth 默认 standard；用户要求「深入」「全面」「详细」时用 deep（更慢，费用也更高）。
-- 深度研究需要几分钟，界面上会显示进度。研究需要网页搜索服务，没有配置时如实告诉用户在 设置 → Tools 中配置。
+- 深度研究需要几分钟，界面上会显示进度。研究需要网页搜索服务，没有配置时如实告诉用户在 设置 → 工具 中配置。
 - 用户要求保存报告时填写 saveTo（${SAVE_FORMATS}）；研究完成后才要求保存时用 save_research_report（reportId 见之前的工具调用记录，省略时为最近的一份）。要 Word 文档时，先保存为 .html，再用「Office 文档」技能让 Word 打开这个 HTML 另存为 .docx。
 - 报告会以卡片完整展示给用户。总结时说明主要结论、可靠性（多少发现有两个以上的独立网站支持、哪些只有单一来源或存在分歧）、哪些问题没有找到可靠资料；不要复述全文，也不要补充报告中没有的内容。`,
   tools: {
@@ -66,7 +66,7 @@ export const researchSkill: Skill = {
       execute: async ({ topic, focus, depth, language, saveTo }, options) => {
         const context = getSkillContext(options)
         const settings = useToolsStore().search
-        if (settings.provider === 'none') throw new Error('深度研究需要网页搜索服务，还没有配置：请在 设置 → Tools 中选择搜索服务')
+        if (settings.provider === 'none') throw new Error('深度研究需要网页搜索服务，还没有配置：请在 设置 → 工具 中选择搜索服务')
 
         const result = await runResearch({
           model: context.model,

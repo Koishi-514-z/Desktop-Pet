@@ -13,12 +13,12 @@ import { proactiveSkills } from '@/proactive/skills'
 import { createState, DEFAULT_SETTINGS, DND_FOREVER, mergeSettings } from '@/proactive/types'
 import { useAgentStore } from '@/stores/agent'
 import { useAudioStore } from '@/stores/audio'
+import { useCharacterStore } from '@/stores/character'
 import { useChatStore } from '@/stores/chat'
 import { useLive2dStore } from '@/stores/live2d'
+import { useModelsStore } from '@/stores/models'
 import { usePersonaStore } from '@/stores/persona'
-import { useProvidersStore } from '@/stores/providers'
 import { useTasksStore } from '@/stores/tasks'
-import { resolveLanguageModel } from '@/utils/llm'
 
 // 检查时机的间隔
 const TICK_INTERVAL = 30_000
@@ -48,10 +48,11 @@ export const useProactiveStore = defineStore('proactive', () => {
   const chatStore = useChatStore()
   const agentStore = useAgentStore()
   const personaStore = usePersonaStore()
-  const providersStore = useProvidersStore()
+  const modelsStore = useModelsStore()
   const live2dStore = useLive2dStore()
   const tasksStore = useTasksStore()
   const audioStore = useAudioStore()
+  const characterStore = useCharacterStore()
 
   const settings = useLocalStorage<ProactiveSettings>('settings/proactive', DEFAULT_SETTINGS, {
     mergeDefaults: (stored, defaults) => mergeSettings(stored, defaults),
@@ -73,13 +74,11 @@ export const useProactiveStore = defineStore('proactive', () => {
   // 主动交互可以使用的技能：只保留读取信息的工具
   const availableSkills = () => proactiveSkills(agentStore.activeSkills)
 
-  // 判断要不要说：用意图识别的小模型，没有单独配置时用对话模型
+  // 判断要不要说：可以单独指定模型，没有指定时跟随意图识别的模型（也没有指定时用对话模型）
   function judgeModel() {
-    const routerModel = agentStore.resolveRouterModel()
-    if (routerModel) return routerModel
-    const provider = providersStore.getCurrentLLMProvider()
-    if (!provider) throw new Error('未配置可用的 LLM Provider')
-    return resolveLanguageModel(provider)
+    const model = modelsStore.resolveModel('proactiveJudge')
+    if (!model) throw new Error('未配置可用的 LLM Provider')
+    return model
   }
 
   function recentDialog(): DialogLine[] {
@@ -102,12 +101,19 @@ export const useProactiveStore = defineStore('proactive', () => {
       recentDialog: recentDialog(),
     }),
     assistantName,
-    judge: ({ trigger, situation, context }) => judgeProactive({
+    judge: async ({ trigger, situation, context }) => judgeProactive({
       model: judgeModel(),
       assistantName: assistantName(),
       trigger,
       situation,
       context,
+      // 桌宠此刻的状态（心情、正在做的事等）也影响要不要说；读取失败时照常判断
+      character: await characterStore.read()
+        .then((reading) => reading?.sections('proactive') ?? '')
+        .catch((error) => {
+          console.warn('[proactive] 读取角色状态失败：', error)
+          return ''
+        }),
       skills: availableSkills().map(({ id, name, description }) => ({ id, name, description })),
       abortSignal: AbortSignal.timeout(JUDGE_TIMEOUT),
     }),

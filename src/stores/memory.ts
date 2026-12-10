@@ -13,7 +13,7 @@ import type {
   ScoredMemory,
   SearchResult,
 } from '@/memory/types'
-import type { ModelChoice } from '@/stores/agent'
+import type { ModelChoice } from '@/stores/models'
 import { StorageSerializers, useLocalStorage } from '@vueuse/core'
 import { embed, embedMany } from 'ai'
 import { defineStore } from 'pinia'
@@ -23,9 +23,10 @@ import { consolidateMemories } from '@/memory/consolidate'
 import { buildMemoryQuery, formatMemoryFacts, formatMemoryPrompt } from '@/memory/recall'
 import { DEFAULT_WEIGHTS } from '@/memory/types'
 import { memorizeTurn } from '@/memory/writer'
+import { useModelsStore } from '@/stores/models'
 import { usePersonaStore } from '@/stores/persona'
 import { useProvidersStore } from '@/stores/providers'
-import { resolveEmbeddingModel, resolveLanguageModel, supportsEmbedding } from '@/utils/llm'
+import { resolveEmbeddingModel, supportsEmbedding } from '@/utils/llm'
 
 // 生成查询向量的超时时间，超时后退化为关键词匹配，避免拖慢回复
 const EMBED_TIMEOUT = 50000
@@ -63,6 +64,7 @@ export interface ForgetResult {
 // 长期记忆：对话时检索相关记忆并写入 Prompt；每轮对话后提取值得记住的信息写入记忆库；定期整理与遗忘
 export const useMemoryStore = defineStore('memory', () => {
   const providersStore = useProvidersStore()
+  const modelsStore = useModelsStore()
   const personaStore = usePersonaStore()
 
   const available = api.memoryAvailable
@@ -116,10 +118,9 @@ export const useMemoryStore = defineStore('memory', () => {
     return { model: resolveEmbeddingModel(provider, choice.modelId), id: choice.modelId }
   }
 
-  /** 整理记忆使用的模型：当前的对话模型 */
-  function resolveChatModel(): LanguageModel | null {
-    const provider = providersStore.getCurrentLLMProvider()
-    return provider ? resolveLanguageModel(provider) : null
+  /** 定期整理记忆使用的模型：可以单独指定，没有指定时用对话模型（每轮提取记忆的模型由调用方传入） */
+  function resolveConsolidateModel(): LanguageModel | null {
+    return modelsStore.resolveModel('memoryConsolidate')
   }
 
   async function embedText(text: string) {
@@ -232,7 +233,7 @@ export const useMemoryStore = defineStore('memory', () => {
   /** 记忆整理：合并重复与矛盾的记忆、归纳习惯、改写含糊的表述、归档失效的记忆 */
   function consolidate(): Promise<ConsolidationResult> {
     return enqueue(async () => {
-      const model = resolveChatModel()
+      const model = resolveConsolidateModel()
       if (!model) throw new Error('未配置可用的 LLM Provider')
 
       maintaining.value = { kind: 'consolidate', done: 0, total: 0 }
@@ -301,7 +302,7 @@ export const useMemoryStore = defineStore('memory', () => {
       if (
         autoConsolidate.value
         && now - lastConsolidatedAt.value >= MAINTENANCE_INTERVAL
-        && resolveChatModel()
+        && modelsStore.resolveTarget('memoryConsolidate')
         && await api.countChangesSince(lastConsolidatedAt.value) >= CONSOLIDATE_MIN_CHANGES
       ) {
         await consolidate()

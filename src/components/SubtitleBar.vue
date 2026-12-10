@@ -7,7 +7,7 @@ import { usePersonaStore } from '@/stores/persona'
 import { useProvidersStore } from '@/stores/providers'
 import { useSceneStore } from '@/stores/scene'
 import { useDesktopCursor } from '@/composables/desktop'
-import { stripEmotionTags } from '@/utils/emotion-tags'
+import { stripReplyTags } from '@/utils/motion-tags'
 
 const chatStore = useChatStore()
 const personaStore = usePersonaStore()
@@ -23,10 +23,10 @@ const personaName = computed(() => personaStore.currentPersona?.name ?? '桌宠'
 const replay = computed(() => audioStore.replay)
 
 // 字幕只在非空消息之间切换（流式回复的占位消息在收到首个字符前为空，不予显示；
-// 只有情绪标签、去掉后没有正文的消息同样视为空）
+// 只有情绪标签、动作标签，去掉后没有正文的消息同样视为空）
 const messages = computed(() =>
   chatStore.visibleMessages.filter((message) => {
-    const text = message.role === 'user' ? message.content : stripEmotionTags(message.content, true)
+    const text = message.role === 'user' ? message.content : stripReplyTags(message.content, true)
     return text.trim() !== ''
   }),
 )
@@ -54,12 +54,12 @@ const isLive = computed(
     currentMessage.value === chatStore.visibleMessages.at(-1),
 )
 
-// 桌宠的回复去掉情绪标签后再显示（流式生成中还会去掉末尾未接收完整的半截标签）；用户消息原样显示
+// 桌宠的回复去掉情绪标签、动作标签后再显示（流式生成中还会去掉末尾未接收完整的半截标签）；用户消息原样显示
 const displayText = computed(() => {
   if (replay.value) return replay.value.text
   const message = currentMessage.value
   if (!message) return ''
-  const text = message.role === 'user' ? message.content : stripEmotionTags(message.content, isLive.value)
+  const text = message.role === 'user' ? message.content : stripReplyTags(message.content, isLive.value)
   return text.trim()
 })
 
@@ -444,7 +444,7 @@ const favoriteLabel = computed(() => {
 
 const favoriteTitle = computed(() => {
   if (favoriteError.value) return favoriteError.value
-  return favorited.value ? '取消收藏（会删除保存的语音）' : '收藏这句话和它的语音，可以在设置的 Favorites 页重听'
+  return favorited.value ? '取消收藏（会删除保存的语音）' : '收藏这句话和它的语音，可以在设置的「收藏」页重听'
 })
 
 const counterTitle = computed(() => {

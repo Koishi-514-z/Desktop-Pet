@@ -1,18 +1,21 @@
 <script setup lang="ts">
-import type { Ref } from 'vue'
-import type { ModelChoice } from '@/stores/agent'
 import type { CaptureKind } from '@/stores/capture'
-import { computed, reactive, ref, toRef } from 'vue'
+import { computed, ref } from 'vue'
 import { SCREEN_CAPTURE_PERMISSION } from '@/agent/skills/screen'
 import { isTauri } from '@/composables/desktop'
 import { useAgentStore } from '@/stores/agent'
 import { DEFAULT_SHORTCUTS, useCaptureStore } from '@/stores/capture'
-import { useProvidersStore } from '@/stores/providers'
 import ShortcutRecorder from '@/components/settings/ShortcutRecorder.vue'
 
 const agentStore = useAgentStore()
 const captureStore = useCaptureStore()
-const providersStore = useProvidersStore()
+
+// ===== 技能列表 =====
+
+// 已启用的技能数量，显示在标题右侧
+const enabledSkillCount = computed(() => agentStore.skills.filter((skill) => agentStore.isSkillEnabled(skill.id)).length)
+// 技能的说明很长，默认每项只显示两行（悬停看全文），可以全部展开
+const showFullDescriptions = ref(false)
 
 // ===== 划词 / 截图快捷键 =====
 
@@ -39,37 +42,6 @@ function isAltOnly(shortcut: string) {
   const parts = shortcut.split('+')
   return parts.includes('Alt') && !parts.includes('Ctrl') && !parts.includes('Super')
 }
-
-// ===== 单独指定的模型：意图识别、图片理解 =====
-
-const llmProviders = computed(() => providersStore.getLLMProviders())
-
-/** 选择某个 provider 的某个模型（为 null 时跟随对话模型），返回供表单绑定的字段 */
-function useModelChoice(choice: Ref<ModelChoice | null>) {
-  const providerId = computed({
-    get: () => choice.value?.providerId ?? '',
-    set: (id: string) => {
-      const provider = id ? providersStore.getProviderById(id) : undefined
-      choice.value = provider ? { providerId: provider.id, modelId: provider.selectedModelId } : null
-    },
-  })
-  const modelId = computed({
-    get: () => choice.value?.modelId ?? '',
-    set: (id: string) => {
-      if (choice.value) choice.value = { ...choice.value, modelId: id.trim() }
-    },
-  })
-  // 所选 provider 的模型列表，用于输入时提示
-  const models = computed(() => providersStore.getProviderById(providerId.value)?.models ?? [])
-  // 已配置的模型对应的 provider 被删除时提示
-  const providerMissing = computed(() => !!choice.value && !providersStore.getProviderById(choice.value.providerId))
-  // reactive 会自动解开其中的 ref，模板中可以直接 v-model
-  return reactive({ selected: computed(() => !!choice.value), providerId, modelId, models, providerMissing })
-}
-
-const routerChoice = useModelChoice(toRef(agentStore, 'routerModel'))
-const visionChoice = useModelChoice(toRef(agentStore, 'visionModel'))
-const audioChoice = useModelChoice(toRef(agentStore, 'audioModel'))
 
 // 查看屏幕前是否每次询问（用户在授权卡片上选择「始终允许」后为 false）
 const askBeforeScreenCapture = computed({
@@ -101,25 +73,7 @@ const askBeforeScreenCapture = computed({
         </span>
       </label>
 
-      <div class="setting" :class="{ disabled: !agentStore.enabled }">
-        <div class="setting-label">
-          <span>意图识别模型</span>
-          <span class="setting-desc">每条消息都会先用它判断是闲聊还是任务，只输出一个很短的结果，建议选择便宜快速的小模型（如各家的 mini、flash、turbo 版本）。需要哪些技能由对话模型在执行时决定</span>
-        </div>
-        <div class="model-row">
-          <select v-model="routerChoice.providerId" class="field" :disabled="!agentStore.enabled">
-            <option value="">跟随对话模型</option>
-            <option v-for="provider in llmProviders" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
-          </select>
-          <template v-if="routerChoice.selected && !routerChoice.providerMissing">
-            <input v-model.lazy="routerChoice.modelId" class="field" list="router-models" placeholder="模型 ID" :disabled="!agentStore.enabled" />
-            <datalist id="router-models">
-              <option v-for="model in routerChoice.models" :key="model.id" :value="model.id">{{ model.name }}</option>
-            </datalist>
-          </template>
-        </div>
-        <span v-if="routerChoice.providerMissing" class="setting-desc warn">之前选择的 Provider 已被删除，当前使用对话模型</span>
-      </div>
+      <p class="setting-desc models-hint">意图识别、工具执行、识图、听声音等各部分使用的模型，在「模型」页中设置</p>
     </section>
 
     <section class="tile" :class="{ disabled: !agentStore.enabled }">
@@ -133,12 +87,20 @@ const askBeforeScreenCapture = computed({
           </svg>
         </span>
         <span class="tile-title">技能</span>
+        <span class="tile-summary">已启用 {{ enabledSkillCount }} / {{ agentStore.skills.length }}</span>
+        <button class="reset-button" type="button" :aria-pressed="showFullDescriptions" @click="showFullDescriptions = !showFullDescriptions">
+          {{ showFullDescriptions ? '收起说明' : '展开说明' }}
+        </button>
       </header>
 
-      <label v-for="skill in agentStore.skills" :key="skill.id" class="toggle-setting">
+      <label v-for="skill in agentStore.skills" :key="skill.id" class="toggle-setting skill-row">
         <span class="setting-label">
           <span>{{ skill.name }}</span>
-          <span class="setting-desc">{{ skill.description }}</span>
+          <span
+            class="setting-desc skill-desc"
+            :class="{ clamped: !showFullDescriptions }"
+            :title="showFullDescriptions ? undefined : skill.description"
+          >{{ skill.description }}</span>
         </span>
         <span class="switch">
           <input
@@ -184,72 +146,6 @@ const askBeforeScreenCapture = computed({
       </div>
     </section>
 
-    <section class="tile" :class="{ disabled: !agentStore.isSkillEnabled('image') }">
-      <header class="tile-head">
-        <span class="tile-icon">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="16" rx="3" />
-            <circle cx="9" cy="10" r="2" />
-            <path d="m21 16-5-5-9 9" />
-          </svg>
-        </span>
-        <span class="tile-title">图片理解</span>
-      </header>
-
-      <div class="setting">
-        <div class="setting-label">
-          <span>识图模型</span>
-          <span class="setting-desc">理解图片需要支持视觉输入的模型（如 GPT-4o、Claude、Gemini）。对话模型不支持图片时（如 DeepSeek），在这里单独指定一个</span>
-        </div>
-        <div class="model-row">
-          <select v-model="visionChoice.providerId" class="field">
-            <option value="">跟随对话模型</option>
-            <option v-for="provider in llmProviders" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
-          </select>
-          <template v-if="visionChoice.selected && !visionChoice.providerMissing">
-            <input v-model.lazy="visionChoice.modelId" class="field" list="vision-models" placeholder="模型 ID" />
-            <datalist id="vision-models">
-              <option v-for="model in visionChoice.models" :key="model.id" :value="model.id">{{ model.name }}</option>
-            </datalist>
-          </template>
-        </div>
-        <span v-if="visionChoice.providerMissing" class="setting-desc warn">之前选择的 Provider 已被删除，当前使用对话模型</span>
-      </div>
-    </section>
-
-    <section class="tile" :class="{ disabled: !agentStore.isSkillEnabled('audio') }">
-      <header class="tile-head">
-        <span class="tile-icon">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M9 18V5l12-2v13" />
-            <circle cx="6" cy="18" r="3" />
-            <circle cx="18" cy="16" r="3" />
-          </svg>
-        </span>
-        <span class="tile-title">音频理解</span>
-      </header>
-
-      <div class="setting">
-        <div class="setting-label">
-          <span>听声音的模型</span>
-          <span class="setting-desc">转录与总结说话内容使用语音识别服务（Provider 中的语音识别）和对话模型；分析声音本身（音乐、环境声、语气情绪）需要能接收音频的模型（如 Gemini、gpt-4o-audio、Qwen-Omni），对话模型不支持时在这里单独指定一个</span>
-        </div>
-        <div class="model-row">
-          <select v-model="audioChoice.providerId" class="field">
-            <option value="">跟随对话模型</option>
-            <option v-for="provider in llmProviders" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
-          </select>
-          <template v-if="audioChoice.selected && !audioChoice.providerMissing">
-            <input v-model.lazy="audioChoice.modelId" class="field" list="audio-models" placeholder="模型 ID" />
-            <datalist id="audio-models">
-              <option v-for="model in audioChoice.models" :key="model.id" :value="model.id">{{ model.name }}</option>
-            </datalist>
-          </template>
-        </div>
-        <span v-if="audioChoice.providerMissing" class="setting-desc warn">之前选择的 Provider 已被删除，当前使用对话模型</span>
-      </div>
-    </section>
-
     <section class="tile">
       <header class="tile-head">
         <span class="tile-icon">
@@ -287,33 +183,37 @@ const askBeforeScreenCapture = computed({
   cursor: default;
 }
 
-.model-row {
-  display: flex;
-  gap: 10px;
-  align-items: center;
+.models-hint {
+  padding-top: 10px;
+  margin: 0;
+  border-top: 1px dashed rgb(255 255 255 / 8%);
 }
 
-.field {
-  flex: 1;
-  min-width: 0;
-  padding: 8px 10px;
-  font: inherit;
-  font-size: 13px;
-  color: #fff;
-  background: rgb(0 0 0 / 28%);
-  border: 1px solid rgb(255 255 255 / 12%);
-  border-radius: 10px;
-  outline: none;
-  transition: border-color 0.2s;
+/* 技能列表：一行一个，中间用细线隔开 */
+.skill-row + .skill-row {
+  position: relative;
 }
 
-.field:focus {
-  border-color: var(--mint);
+.skill-row + .skill-row::before {
+  position: absolute;
+  top: -2px;
+  right: 8px;
+  left: 8px;
+  height: 1px;
+  content: '';
+  background: rgb(255 255 255 / 5%);
 }
 
-.field option {
-  color: #fff;
-  background: #1e1e22;
+/* 说明默认只显示两行 */
+.skill-desc.clamped {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.tile-summary + .reset-button {
+  margin-left: 8px;
 }
 
 </style>

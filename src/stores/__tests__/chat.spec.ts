@@ -1,4 +1,5 @@
 import type { AgentResult, AgentRunOptions, PermissionRequest } from '@/agent'
+import type { CharacterTurn } from '@/character/types'
 import { MockLanguageModelV3 } from 'ai/test'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,8 +8,31 @@ type StreamPart = Awaited<ReturnType<MockLanguageModelV3['doStream']>>['stream']
 
 const mocks = vi.hoisted(() => ({
   model: null as unknown,
+  // 按 provider 与模型 ID 给出模型；不设置时都用 model
+  resolveModel: null as null | ((providerId: string, modelId: string) => unknown),
   runAgent: vi.fn<(options: AgentRunOptions) => Promise<AgentResult | null>>(),
+  // 角色状态：按场景整理出的说明（默认没有要说的，不附加任何内容），以及用来更新的每一轮
+  characterText: (_scene: string): string => '',
+  characterTurns: [] as CharacterTurn[],
 }))
+
+// 测试用的角色状态：说明由 characterText 决定，更新时记下这一轮
+vi.mock('@/character/modules', async () => {
+  const { defineCharacterModule } = await import('@/character/engine')
+  return {
+    CHARACTER_MODULES: [defineCharacterModule<Record<string, never>>({
+      key: 'emotion',
+      label: '情绪',
+      version: 1,
+      initial: () => ({}),
+      describe: (_state, { scene }) => mocks.characterText(scene),
+      observe: (state, turn) => {
+        mocks.characterTurns.push(turn)
+        return state
+      },
+    })],
+  }
+})
 
 // 会话数据保存在内存里（不用 IndexedDB）
 vi.mock('@/composables/storage', async () => {
@@ -17,7 +41,7 @@ vi.mock('@/composables/storage', async () => {
 })
 vi.mock('@/utils/llm', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/utils/llm')>(),
-  resolveLanguageModel: () => mocks.model,
+  resolveLanguageModel: (provider: { id: string }, modelId?: string) => mocks.resolveModel?.(provider.id, modelId ?? '') ?? mocks.model,
 }))
 vi.mock('@/agent', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/agent')>(),
@@ -26,10 +50,13 @@ vi.mock('@/agent', async (importOriginal) => ({
 
 import { DIALOG_BUDGET } from '@/agent/compact'
 import { TURN_CONTEXT_HEADER } from '@/agent/prompts'
+import { CHARACTER_STATE_HEADER } from '@/character/engine'
 import { useAgentStore } from '@/stores/agent'
+import { useCharacterStore } from '@/stores/character'
 import { useChatStore } from '@/stores/chat'
 import { useLanguageStore } from '@/stores/language'
 import { useMemoryStore } from '@/stores/memory'
+import { useModelsStore } from '@/stores/models'
 import { buildReplyLanguagePrompt } from '@/utils/language'
 
 const usage = {
@@ -71,6 +98,9 @@ beforeEach(() => {
   mocks.runAgent.mockReset()
   // 普通闲聊：Agent 判断不需要技能
   mocks.runAgent.mockResolvedValue(null)
+  mocks.resolveModel = null
+  mocks.characterText = () => ''
+  mocks.characterTurns.length = 0
   // store 中注册了 onMounted，在组件外创建时 Vue 会给出提示，这里不关心
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
@@ -432,5 +462,134 @@ describe('指定技能', () => {
     await chat.sendMessage('最近的新闻', { requestedSkills: ['web'] })
     const latest = chat.currentSession!.messages.filter((message) => message.role === 'user').at(-1)!
     expect(latest.requestedSkills).toBeUndefined()
+  })
+})
+
+describe('角色状态', () => {
+  beforeEach(() => {
+    mocks.characterText = (scene) => `心情不错（${scene}）`
+  })
+
+  it('普通聊天：回复前读取角色状态，放在这一轮参考信息的最前面；回复后用这一轮更新', async () => {
+    const model = streamingModel([{ deltas: ['[happy] 太好啦，', '恭喜你！'] }])
+    mocks.model = model
+    useLanguageStore().displayLanguage = 'ja'
+    const chat = useChatStore()
+
+    await chat.sendMessage('今天被老板夸了')
+    const latest = promptText(model.doStreamCalls[0]!.prompt.at(-1))
+    expect(latest.startsWith(`今天被老板夸了\n\n${TURN_CONTEXT_HEADER}\n${CHARACTER_STATE_HEADER}\n`)).toBe(true)
+    // 回复语言仍在最后
+    expect(latest).toContain(`## 情绪\n心情不错（chat）\n\n${buildReplyLanguagePrompt('ja')}`)
+
+    await vi.waitFor(() => expect(mocks.characterTurns).toHaveLength(1))
+    expect(mocks.characterTurns[0]).toMatchObject({
+      scene: 'chat',
+      request: '今天被老板夸了',
+      reply: '太好啦，恭喜你！',
+      rawReply: '[happy] 太好啦，恭喜你！',
+      emotionTags: ['happy'],
+      history: [],
+      skills: [],
+      interrupted: false,
+    })
+    expect(mocks.characterTurns[0]!.trigger).toBeUndefined()
+  })
+
+  it('用到技能时是在总结执行结果；主动交互时带着时机的名称，事件的说明作为这一轮的内容', async () => {
+    const model = streamingModel([{ deltas: ['明天要下雨哦'] }, { deltas: ['该吃午饭啦'] }])
+    mocks.model = model
+    mocks.runAgent.mockResolvedValueOnce({ skills: [{ id: 'weather', name: '天气', tools: {} }], toolCalls: [], displays: [], summary: '杭州明天小雨。' } as never)
+    const chat = useChatStore()
+
+    await chat.sendMessage('明天天气怎么样')
+    await chat.speakProactively('到了午饭时间，提醒用户吃饭', { label: '午饭时间' })
+    expect(promptText(model.doStreamCalls[0]!.prompt.at(-1))).toContain('心情不错（task）')
+    expect(promptText(model.doStreamCalls[1]!.prompt.at(-1))).toContain('心情不错（proactive）')
+
+    await vi.waitFor(() => expect(mocks.characterTurns).toHaveLength(2))
+    expect(mocks.characterTurns[0]).toMatchObject({ scene: 'task', skills: ['天气'], reply: '明天要下雨哦' })
+    expect(mocks.characterTurns[1]).toMatchObject({
+      scene: 'proactive',
+      trigger: '午饭时间',
+      request: '到了午饭时间，提醒用户吃饭',
+      reply: '该吃午饭啦',
+      history: [{ role: 'user', content: '明天天气怎么样' }, { role: 'assistant', content: '明天要下雨哦' }],
+    })
+  })
+
+  it('提醒等系统事件也会读取和更新', async () => {
+    const model = streamingModel([{ deltas: ['该喝水啦'] }])
+    mocks.model = model
+    const chat = useChatStore()
+
+    await chat.speakProactively('用户设定的提醒时间到了：喝水')
+    expect(promptText(model.doStreamCalls[0]!.prompt.at(-1))).toContain('心情不错（event）')
+    await vi.waitFor(() => expect(mocks.characterTurns).toHaveLength(1))
+    expect(mocks.characterTurns[0]).toMatchObject({ scene: 'event', request: '用户设定的提醒时间到了：喝水' })
+  })
+
+  it('被打断时用已经说出的部分更新，标记为被打断；什么都还没说就被打断时不更新', async () => {
+    mocks.model = streamingModel([{ deltas: ['从前有座山，'], hang: true }])
+    const chat = useChatStore()
+    const chunks: string[] = []
+    chat.onChunk(async (delta) => { chunks.push(delta) })
+
+    const reply = chat.sendMessage('讲个故事')
+    await vi.waitFor(() => expect(chunks.join('')).toBe('从前有座山，'))
+    chat.interrupt()
+    await reply
+    await vi.waitFor(() => expect(mocks.characterTurns).toHaveLength(1))
+    expect(mocks.characterTurns[0]).toMatchObject({ reply: '从前有座山，', interrupted: true })
+
+    let agentSignal: AbortSignal | undefined
+    mocks.runAgent.mockImplementationOnce(({ abortSignal }) => new Promise((_, reject) => {
+      agentSignal = abortSignal
+      abortSignal?.addEventListener('abort', () => reject(abortSignal.reason))
+    }))
+    const second = chat.sendMessage('帮我查一下明天的天气')
+    await vi.waitFor(() => expect(agentSignal).toBeDefined())
+    chat.interrupt()
+    await second
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(mocks.characterTurns).toHaveLength(1)
+  })
+})
+
+describe('各部分使用的模型', () => {
+  it('角色回复用对话模型；意图识别、工具执行、识图、记忆提取、角色状态判断用各自指定的模型', async () => {
+    const chatModel = streamingModel([{ deltas: ['[happy] 你好呀！'] }])
+    // 单独指定的模型用 { picked: 模型 ID } 代替，便于看出每一部分拿到的是哪个
+    mocks.resolveModel = (providerId, modelId) => (providerId === 'openai' ? { picked: modelId } : chatModel)
+    const models = useModelsStore()
+    for (const role of ['router', 'executor', 'vision', 'memoryExtract', 'characterAppraisal'] as const) {
+      models.setChoice(role, { providerId: 'openai', modelId: `${role}-model` })
+    }
+    const memorize = vi.spyOn(useMemoryStore(), 'memorize').mockResolvedValue([])
+    const afterTurn = vi.spyOn(useCharacterStore(), 'afterTurn').mockResolvedValue()
+    const chat = useChatStore()
+
+    await expect(chat.sendMessage('你好')).resolves.toBe('你好呀！')
+
+    expect(mocks.runAgent).toHaveBeenCalledWith(expect.objectContaining({
+      model: { picked: 'executor-model' },
+      routerModel: { picked: 'router-model' },
+      visionModel: { picked: 'vision-model' },
+    }))
+    expect(memorize).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ model: { picked: 'memoryExtract-model' } }))
+    await vi.waitFor(() => expect(afterTurn).toHaveBeenCalledWith(expect.anything(), expect.anything(), { model: { picked: 'characterAppraisal-model' } }))
+  })
+
+  it('没有单独指定时都用对话模型', async () => {
+    mocks.model = streamingModel([{ deltas: ['你好呀！'] }])
+    const memorize = vi.spyOn(useMemoryStore(), 'memorize').mockResolvedValue([])
+    const afterTurn = vi.spyOn(useCharacterStore(), 'afterTurn').mockResolvedValue()
+    const chat = useChatStore()
+
+    await chat.sendMessage('你好')
+
+    expect(mocks.runAgent).toHaveBeenCalledWith(expect.objectContaining({ model: mocks.model, routerModel: mocks.model, visionModel: mocks.model }))
+    expect(memorize).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ model: mocks.model }))
+    await vi.waitFor(() => expect(afterTurn).toHaveBeenCalledWith(expect.anything(), expect.anything(), { model: mocks.model }))
   })
 })

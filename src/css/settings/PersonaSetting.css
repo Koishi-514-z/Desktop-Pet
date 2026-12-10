@@ -102,7 +102,7 @@ svg {
 
 .profile-row.current .profile-avatar {
   box-shadow:
-    0 0 0 2px rgb(30 30 34),
+    0 0 0 2px rgb(26 28 38),
     0 0 0 4px var(--rose),
     0 6px 16px rgb(255 122 156 / 30%);
 }
@@ -689,7 +689,7 @@ svg {
   gap: 8px;
   align-items: center;
   padding: 10px 14px;
-  margin: 0 -14px -14px;
+  margin: 0 calc(-1 * var(--settings-pad, 14px)) calc(-1 * var(--settings-pad, 14px));
   background: rgb(38 32 38 / 60%);
   border-top: 1px solid rgb(255 122 156 / 18%);
   -webkit-backdrop-filter: blur(12px);

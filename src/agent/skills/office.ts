@@ -367,7 +367,7 @@ export const officeSkill: Skill = {
     const store = useToolsStore()
     const roots = store.fileRoots.length
       ? store.fileRoots.map((root) => `  - ${root.name}：${root.path}`).join('\n')
-      : '  （用户还没有授权任何文件夹，请告诉用户在 设置 → Tools 中添加）'
+      : '  （用户还没有授权任何文件夹，请告诉用户在 设置 → 工具 中添加）'
     return `# 提取文档内容
 - 用户发送的文件以「【附文件：id｜文件名｜大小】」的形式附在用户消息末尾。用 extract_document 读取文件的内容：处理用户最近发送的文件时省略 documentId，处理更早的文件时填写对应的 id；授权文件夹中的文件填写 path。
 - extract_document 按结构提取：Word 的标题（# 开头）、列表、表格（Markdown 表格）、文本框，页眉页脚、脚注尾注、批注（注明对应的原文）；PowerPoint 每页的文字、表格与演讲者备注；Excel 的每个工作表；PDF 每页的文字。
@@ -528,7 +528,7 @@ ${exampleSection(context)}`
           ].join('\n'),
           targetLabel: '改动',
           targetFormat: 'code',
-          notice: '运行前会备份要修改的文件，完成后可以在 设置 → Tools 中撤销。代码以你的身份运行，请确认代码可信后再允许；运行期间请不要打开这些文件',
+          notice: '运行前会备份要修改的文件，完成后可以在 设置 → 工具 中撤销。代码以你的身份运行，请确认代码可信后再允许；运行期间请不要打开这些文件',
           allowAlways: false,
         }) ?? false
         if (!allowed) return { ran: false, message: '用户没有同意运行这段代码，文件没有改动' }
@@ -592,7 +592,7 @@ ${exampleSection(context)}`
           ].join('\n'),
           targetLabel: '内容',
           targetFormat: 'code',
-          notice: '会在后台用本机的浏览器把这份 HTML 打印成 PDF：不运行网页中的脚本，也不访问网络。完成后可以在 设置 → Tools 中撤销',
+          notice: '会在后台用本机的浏览器把这份 HTML 打印成 PDF：不运行网页中的脚本，也不访问网络。完成后可以在 设置 → 工具 中撤销',
           allowAlways: false,
         }) ?? false
         if (!allowed) return { created: false, message: '用户没有同意生成这个 PDF，文件没有改动' }
@@ -650,7 +650,7 @@ ${exampleSection(context)}`
           target: describePdfPlans(plans),
           targetLabel: '计划',
           targetFormat: 'code',
-          notice: '只会生成或覆盖上面列出的文件，不会删除源文件；覆盖前会备份，完成后可以在 设置 → Tools 中撤销',
+          notice: '只会生成或覆盖上面列出的文件，不会删除源文件；覆盖前会备份，完成后可以在 设置 → 工具 中撤销',
           allowAlways: false,
         }) ?? false
         if (!allowed) return { done: false, message: '用户没有同意这次 PDF 操作，文件没有改动' }

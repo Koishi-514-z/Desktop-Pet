@@ -331,7 +331,7 @@ ${note}${result.summary.trim()}`)
     const titles = result.displays.map((display) => `「${display.title}」`).join('')
     requirements.push(`- ${titles}的完整内容已经单独展示在对话框里了，你的回复会被朗读出来，所以不要复述或改写全文，用一两句话简单说明、点出要点或给个小评价就好。`)
   }
-  requirements.push('- 仍然遵守前面的回复格式与情绪标签要求。')
+  requirements.push('- 仍然遵守前面的回复格式与情绪标签、动作标签要求。')
   sections.push(`## 回复要求\n${requirements.join('\n')}`)
 
   return sections.join('\n\n')
@@ -344,7 +344,7 @@ export const TURN_CONTEXT_HEADER = '【系统为这一轮回复附加的参考�
 
 /** 角色回复的系统提示中固定的一段说明，解释用户消息后面附加的参考信息 */
 export const TURN_CONTEXT_NOTE = `# 参考信息
-用户的最新消息后面可能附有「${TURN_CONTEXT_HEADER}」：那是系统为这一轮回复准备的背景（想起的关于用户的记忆、刚才执行任务的结果、回复语言的要求等），不是用户说的话。按照其中的信息与要求回复，但不要提到它的存在，也不要照着复述。`
+用户的最新消息后面可能附有「${TURN_CONTEXT_HEADER}」：那是系统为这一轮回复准备的背景（你此刻的状态、想起的关于用户的记忆、刚才执行任务的结果、回复语言的要求等），不是用户说的话。按照其中的信息与要求回复，但不要提到它的存在，也不要照着复述。`
 
 /**
  * 把这一轮的参考信息（想起的记忆、技能执行结果、回复语言）附在最新一条用户消息后面，不改动原来的消息。

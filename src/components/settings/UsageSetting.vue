@@ -202,7 +202,8 @@ function clearRecords() {
     <section class="overview">
       <div class="overview-text">
         <span class="overview-label">{{ PERIODS.find((item) => item.id === period)!.label }}的费用（估算）</span>
-        <span class="overview-level">{{ formatCosts(overview.costs) }}</span>
+        <!-- 还没有费用时不显示「—」，写明暂无 -->
+        <span class="overview-level" :class="{ none: !Object.keys(overview.costs).length }">{{ Object.keys(overview.costs).length ? formatCosts(overview.costs) : '暂无费用' }}</span>
         <span class="overview-hint">
           <template v-if="overview.unpriced">{{ overview.unpriced }} 个模型还没有设置价格，没有算进费用；</template>
           按你填写的价格估算，以服务商的账单为准
@@ -230,7 +231,7 @@ function clearRecords() {
       </button>
     </div>
 
-    <p v-if="groups.length === 0" class="usage-empty">这段时间还没有用量记录，调用模型后会自动记录</p>
+    <p v-if="groups.length === 0" class="usage-empty setting-empty roomy">这段时间还没有用量记录，调用模型后会自动记录</p>
 
     <!-- 每个 Provider -->
     <section v-for="group in groups" :key="group.providerId" class="tile">
@@ -307,14 +308,6 @@ function clearRecords() {
 <style scoped>
 .periods {
   margin: 0;
-}
-
-.usage-empty {
-  padding: 24px 0;
-  margin: 0;
-  font-size: 12px;
-  color: rgb(255 255 255 / 40%);
-  text-align: center;
 }
 
 .deleted {

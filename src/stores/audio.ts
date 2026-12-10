@@ -120,18 +120,24 @@ export const useAudioStore = defineStore('audio', () => {
     }
   }
 
-  // 播放生成的音频文件
-  async function play(audio: GeneratedAudioFile) {
+  /**
+   * 播放生成的音频文件。onProgress 在播放期间每帧收到播放进度（0~1），正常播完时最后收到 1；
+   * 被 stop() 停下或出错时不再通知。用于让动作跟上念到的位置（见 Stage 中的动作标签）
+   */
+  async function play(audio: GeneratedAudioFile, options: { onProgress?: (progress: number) => void } = {}) {
+    const { onProgress } = options
     // 停止上一段正在播放的音频
     stop()
 
-    // 若已注册自定义播放函数，则用其替代默认的 <audio> 播放逻辑
+    // 若已注册自定义播放函数，则用其替代默认的 <audio> 播放逻辑（不知道播放进度，只在开始与播完时通知）
     if (useCustomPlayer.value && customPlayHooks.value.length > 0) {
       isPlaying.value = true
       try {
+        onProgress?.(0)
         for (const hook of customPlayHooks.value) {
           await hook(audio)
         }
+        onProgress?.(1)
         onEndHooks.value.forEach(hook => hook(audio))
       }
       catch (error) {
@@ -155,9 +161,11 @@ export const useAudioStore = defineStore('audio', () => {
     // 以便调用方 await 后再播放下一段
     await new Promise<void>((resolve) => {
       let settled = false
+      let progressFrameId: number | null = null
       const finish = (callback?: () => void) => {
         if (settled) return
         settled = true
+        if (progressFrameId !== null) cancelAnimationFrame(progressFrameId)
         if (resolveCurrent === finish) resolveCurrent = null
         isPlaying.value = false
         cleanup()
@@ -167,6 +175,7 @@ export const useAudioStore = defineStore('audio', () => {
       resolveCurrent = finish
 
       element.addEventListener('ended', () => {
+        onProgress?.(1)
         finish(() => onEndHooks.value.forEach(hook => hook(audio)))
       })
 
@@ -181,6 +190,17 @@ export const useAudioStore = defineStore('audio', () => {
         .catch((error) => {
           finish(() => onErrorHooks.value.forEach(hook => hook(error)))
         })
+
+      // 每帧通知播放进度；时长还不知道（元数据没读完）时先按 0 算
+      if (onProgress) {
+        const report = () => {
+          if (settled) return
+          const { currentTime, duration } = element
+          onProgress(Number.isFinite(duration) && duration > 0 ? Math.min(currentTime / duration, 1) : 0)
+          progressFrameId = requestAnimationFrame(report)
+        }
+        report()
+      }
     })
   }
 

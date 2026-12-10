@@ -152,7 +152,7 @@ async function confirmAndMove(
     reason: request.reason,
     target: summarizeMoves(moves),
     targetLabel: '计划',
-    notice: '只会移动文件，不会删除；完成后可以在 设置 → Tools 中撤销',
+    notice: '只会移动文件，不会删除；完成后可以在 设置 → 工具 中撤销',
     allowAlways: false,
   }) ?? false
   if (!allowed) return { moved: 0, message: '用户拒绝了这次文件操作，没有移动任何文件' }
@@ -191,7 +191,7 @@ async function confirmAndWrite(options: ToolExecutionOptions, request: WriteRequ
     target: `${preview.path}\n${preview.summary}\n\n${preview.preview}`,
     targetLabel: '改动',
     targetFormat: 'code',
-    notice: preview.created ? '不会覆盖已有的文件；完成后可以在 设置 → Tools 中撤销' : '修改前会备份原文件；完成后可以在 设置 → Tools 中撤销',
+    notice: preview.created ? '不会覆盖已有的文件；完成后可以在 设置 → 工具 中撤销' : '修改前会备份原文件；完成后可以在 设置 → 工具 中撤销',
     allowAlways: false,
   }) ?? false
   if (!allowed) return { written: false, message: '用户拒绝了这次文件操作，文件没有改动' }
@@ -217,7 +217,7 @@ export const filesSkill: Skill = {
     const { fileRoots } = useToolsStore()
     const roots = fileRoots.length
       ? fileRoots.map((root) => `  - ${root.name}：${root.path}`).join('\n')
-      : '  （用户还没有授权任何文件夹，请告诉用户在 设置 → Tools 中添加）'
+      : '  （用户还没有授权任何文件夹，请告诉用户在 设置 → 工具 中添加）'
     return `- 只能访问下面这些授权的文件夹及其子文件夹：
 ${roots}
 - 路径使用完整路径，也可以用授权文件夹的名称开头，如「下载/发票」。用户说「桌面」「下载」等时对应上面的文件夹。

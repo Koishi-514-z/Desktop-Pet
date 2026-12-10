@@ -116,7 +116,7 @@ async function askVision(model: LanguageModel, system: string, image: string, pr
   }
   catch (error) {
     if (abortSignal?.aborted) throw error
-    throw new Error(`${errorMessage(error)}（如果当前模型不支持图片输入，请在 设置 → Skills 中为图片理解选择一个支持视觉的模型）`)
+    throw new Error(`${errorMessage(error)}（如果当前模型不支持图片输入，请在 设置 → 模型 中为图片理解选择一个支持视觉的模型）`)
   }
 }
 

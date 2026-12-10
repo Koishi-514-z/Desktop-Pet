@@ -292,7 +292,7 @@ describe('知识库技能', () => {
   it('知识库为空时说明怎么加入文档', async () => {
     const output = await run('search_knowledge', { query: '报销流程' })
     expect(output).toMatchObject({ found: 0 })
-    expect(output.message).toContain('设置 → Knowledge')
+    expect(output.message).toContain('设置 → 知识库')
     expect(kb.searches).toHaveLength(0)
   })
 

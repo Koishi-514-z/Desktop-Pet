@@ -95,6 +95,7 @@ export function buildJudgeSystemPrompt(assistantName: string, skills: SkillBrief
 - 不适合说的情况：用户明显不方便被出声打扰（如正在录屏、直播、演示），或者刚刚才说过差不多的话。
 - 不要重复：今天已经说过的话题、问候过的事不要再说一遍，换个角度或内容。
 - 用户没有回应很正常（可能在忙、没注意到或者暂时离开了），不代表不想听，不要因此就不说；最近几次都没有回应时，说得更简短一些、选不需要回答的内容就好。
+- 如果附有桌宠此刻的状态（心情、正在做的事、想做的事等），也按照它来判断要不要说、说什么，让主动搭话像是桌宠自己想说的。
 - 想说的内容需要实时信息时，在 skills 中列出要用的技能（只能读取信息，不会修改任何东西），不需要时为空数组。例如提醒吃饭时可以顺便看看天气，主动聊天时可以翻翻记得的事：
 ${skillLines}
 
@@ -104,12 +105,17 @@ ${skillLines}
 不说时：{"speak": false, "reason": "一句话理由", "intent": "", "skills": []}`
 }
 
-export function buildJudgePrompt(trigger: TriggerInfo, situation: string, context: string): string {
-  return `# 时机
-${trigger.label}：${situation}
-
-# 当前情况
-${context}`
+/**
+ * character 为桌宠此刻的状态（角色认知引擎整理的各项说明，见 stores/character.ts），没有时不附上。
+ * 那些说明是写给角色自己的，其中的「你」指桌宠
+ */
+export function buildJudgePrompt(trigger: TriggerInfo, situation: string, context: string, character = '', assistantName = '桌宠'): string {
+  const sections = [
+    `# 时机\n${trigger.label}：${situation}`,
+    `# 当前情况\n${context}`,
+  ]
+  if (character.trim()) sections.push(`# ${assistantName}此刻的状态\n（下面是写给${assistantName}自己的说明，其中的「你」指${assistantName}）\n\n${character.trim()}`)
+  return sections.join('\n\n')
 }
 
 function parseFlag(value: unknown): boolean {
@@ -135,14 +141,16 @@ export async function judgeProactive(options: {
   trigger: TriggerInfo
   situation: string
   context: string
+  /** 桌宠此刻的状态（角色认知引擎整理的各项说明），没有时为空 */
+  character?: string
   skills: SkillBrief[]
   abortSignal?: AbortSignal
 }): Promise<ProactiveDecision> {
-  const { model, assistantName, trigger, situation, context, skills, abortSignal } = options
+  const { model, assistantName, trigger, situation, context, character, skills, abortSignal } = options
   const { text } = await generateText({
     model,
     system: buildJudgeSystemPrompt(assistantName, skills),
-    prompt: buildJudgePrompt(trigger, situation, context),
+    prompt: buildJudgePrompt(trigger, situation, context, character, assistantName),
     temperature: 0,
     abortSignal,
   })

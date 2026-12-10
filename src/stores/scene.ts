@@ -10,13 +10,20 @@ export interface BoxState {
   position: { x: number, y: number }
 }
 
-// 对话框、待办框、设置框的默认尺寸与最小尺寸（拖动边、角可以调整，窗口较小时自动收缩）
+// 对话框、设置框的默认尺寸与最小尺寸（拖动边、角可以调整，窗口较小时自动收缩）
 export const DEFAULT_CHAT_PANEL_SIZE: PanelSize = { width: 760, height: 880 }
 export const MIN_CHAT_PANEL_SIZE: PanelSize = { width: 420, height: 460 }
-export const DEFAULT_TASK_PANEL_SIZE: PanelSize = { width: 360, height: 540 }
-export const MIN_TASK_PANEL_SIZE: PanelSize = { width: 340, height: 320 }
 export const DEFAULT_SETTING_PANEL_SIZE: PanelSize = { width: 640, height: 720 }
 export const MIN_SETTING_PANEL_SIZE: PanelSize = { width: 480, height: 400 }
+
+/** 悬浮球停靠的位置：靠在窗口的哪一边，以及球心在窗口高度上的比例（0 为顶端，1 为底端；窗口大小变化后仍在相近的位置） */
+export interface DockPosition {
+  side: 'left' | 'right'
+  y: number
+}
+
+// 悬浮球默认停在右边、靠近底部
+export const DEFAULT_DOCK_POSITION: DockPosition = { side: 'right', y: 0.9 }
 
 // 显示 / 隐藏桌宠窗口的默认快捷键（格式见 ShortcutRecorder）
 export const DEFAULT_TOGGLE_SHORTCUT = 'Ctrl+Alt+KeyS'
@@ -53,15 +60,15 @@ export const useSceneStore = defineStore('scene', () => {
     }, { immediate: true })
   }
 
-  // 对话框、待办框、设置框的尺寸：用户拖动边、角调整后记住
+  // 对话框、设置框的尺寸：用户拖动边、角调整后记住
   const chatPanelSize = useLocalStorage<PanelSize>('settings/scene/chatPanelSize', { ...DEFAULT_CHAT_PANEL_SIZE }, { mergeDefaults: true })
-  const taskPanelSize = useLocalStorage<PanelSize>('settings/scene/taskPanelSize', { ...DEFAULT_TASK_PANEL_SIZE }, { mergeDefaults: true })
   const settingPanelSize = useLocalStorage<PanelSize>('settings/scene/settingPanelSize', { ...DEFAULT_SETTING_PANEL_SIZE }, { mergeDefaults: true })
+
+  // 悬浮球的位置：用户拖动后记住
+  const dockPosition = useLocalStorage<DockPosition>('settings/scene/dockPosition', { ...DEFAULT_DOCK_POSITION }, { mergeDefaults: true })
 
   const interactiveAreaState = ref<BoxState>({ visible: false, position: { x: 0, y: 0 } })
   const settingBoxState = ref<BoxState>({ visible: false, position: { x: 0, y: 0 } })
-  // 待办面板只记是否打开（位置由面板自己管理）
-  const taskPanelState = ref({ visible: false })
 
   function resetToDefault() {
     resolution.value = 3
@@ -73,8 +80,8 @@ export const useSceneStore = defineStore('scene', () => {
     subtitleNeverHide.value = false
     toggleShortcut.value = DEFAULT_TOGGLE_SHORTCUT
     chatPanelSize.value = { ...DEFAULT_CHAT_PANEL_SIZE }
-    taskPanelSize.value = { ...DEFAULT_TASK_PANEL_SIZE }
     settingPanelSize.value = { ...DEFAULT_SETTING_PANEL_SIZE }
+    dockPosition.value = { ...DEFAULT_DOCK_POSITION }
   }
 
   return {
@@ -88,11 +95,10 @@ export const useSceneStore = defineStore('scene', () => {
     toggleShortcut,
     toggleShortcutError,
     chatPanelSize,
-    taskPanelSize,
     settingPanelSize,
+    dockPosition,
     interactiveAreaState,
     settingBoxState,
-    taskPanelState,
     resetToDefault,
   }
 })

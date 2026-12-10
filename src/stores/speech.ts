@@ -6,9 +6,9 @@ import { experimental_generateSpeech as generateSpeech } from 'ai'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { useProvidersStore } from '@/stores/providers'
-import { createCosyVoiceSpeechModel } from '@/utils/cosyvoice'
 import { createDashScopeSpeechModel } from '@/utils/dashscope'
 import { stripEmotionTags, supportsEmotionTags } from '@/utils/emotion-tags'
+import { stripMotionTags } from '@/utils/motion-tags'
 import { createFishAudioSpeechModel } from '@/utils/fish-audio'
 import { createGptSovitsSpeechModel } from '@/utils/gpt-sovits'
 import { addHook } from '@/utils/hooks'
@@ -55,10 +55,15 @@ export const useSpeechStore = defineStore('speech', () => {
   const onFinishHooks = ref<((audio: GeneratedAudioFile) => Promise<void>)[]>([])
   const onErrorHooks = ref<((error: unknown) => Promise<void>)[]>([])
 
-  // 交给当前语音合成服务商的文字：服务商理解情绪标签（[laughs]、[short pause] 等）时原样保留，否则去掉，免得念出来
+  // 交给语音合成服务商的文字：动作标签（{nod} 等）一律去掉；
+  // 服务商理解情绪标签（[laughs]、[short pause] 等）时原样保留，否则去掉，免得念出来
+  function speakableFor(provider: Provider | null, text: string) {
+    const withoutMotions = stripMotionTags(text)
+    return provider && supportsEmotionTags(provider) ? withoutMotions : stripEmotionTags(withoutMotions)
+  }
+
   function toSpeakableText(text: string) {
-    const provider = providersStore.getCurrentTTSProvider()
-    return provider && supportsEmotionTags(provider) ? text : stripEmotionTags(text)
+    return speakableFor(providersStore.getCurrentTTSProvider(), text)
   }
 
   // 将文本转换为语音，完成后返回生成的音频文件，并通过 hooks 回调通知调用方。
@@ -73,7 +78,7 @@ export const useSpeechStore = defineStore('speech', () => {
     isGenerating.value = true
     try {
       const model = resolveSpeechModel(provider)
-      const input = supportsEmotionTags(provider) ? text : stripEmotionTags(text)
+      const input = speakableFor(provider, text)
       const { audio } = await generateSpeech({
         model,
         text: input,

@@ -23,6 +23,8 @@ describe('表情', () => {
 
   function setup() {
     const store = useLive2dStore()
+    // 预置模型都没有设置默认表情，这里给当前模型指定一个，才能检查切回、随机换表情时跳过它
+    store.updateModel(store.currentModel!.id, { defaultExpression: { name: 'expression1.exp3' } })
     store.availableExpressions = ['expression1.exp3', 'smile', 'angry'].map((name) => ({ name, fileName: `${name}.json` }))
     return store
   }
@@ -60,12 +62,89 @@ describe('表情', () => {
     }
   })
 
+  it('说完话后让表情再停留一会儿：重新计时切回默认表情，表情本身不变；已经是默认表情时什么也不做', () => {
+    const store = setup()
+    store.playExpression('smile')
+    const current = store.currentExpression
+    store.revertExpressionAfter(2000)
+    expect(store.currentExpression).toBe(current)
+    vi.advanceTimersByTime(1999)
+    expect(store.currentExpression.name).toBe('smile')
+    vi.advanceTimersByTime(1)
+    expect(store.currentExpression.name).toBe(store.defaultExpression.name)
+
+    store.revertExpressionAfter(2000)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('表情的时长为 0 时不自动切回（如等待回复时的思考，收到回复时再切回）', () => {
+    const store = setup()
+    store.playExpression('smile', 0)
+    vi.advanceTimersByTime(EXPRESSION_REVERT_MS * 10)
+    expect(store.currentExpression.name).toBe('smile')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('没有设置默认表情时，到时也会切回（由模型组件恢复原本的样子）', () => {
     const store = setup()
     store.currentModel!.defaultExpression = { name: '' }
     store.playExpression('smile')
     vi.advanceTimersByTime(EXPRESSION_REVERT_MS)
     expect(store.currentExpression).toEqual({ name: '' })
+  })
+})
+
+describe('原子动作', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('每次播放都换成新的对象，连续播放同一个动作也能被侦听到', () => {
+    const store = useLive2dStore()
+    expect(store.currentAtomicMotion).toBeUndefined()
+
+    store.playAtomicMotion('nod', { intensity: 0.5, duration: 800 })
+    const first = store.currentAtomicMotion
+    expect(first).toEqual({ name: 'nod', intensity: 0.5, duration: 800 })
+
+    store.playAtomicMotion('nod')
+    expect(store.currentAtomicMotion).toEqual({ name: 'nod' })
+    expect(store.currentAtomicMotion).not.toBe(first)
+  })
+
+  it('停止请求同样每次换成新的对象；不指定名称表示停止全部', () => {
+    const store = useLive2dStore()
+    expect(store.atomicMotionStop).toBeUndefined()
+
+    store.stopAtomicMotion('think')
+    const first = store.atomicMotionStop
+    expect(first).toEqual({ name: 'think' })
+
+    store.stopAtomicMotion('think')
+    expect(store.atomicMotionStop).not.toBe(first)
+
+    store.stopAtomicMotion()
+    expect(store.atomicMotionStop).toEqual({ name: undefined })
+  })
+
+  it('停止模型的动作：请求同样每次换成新的对象，由界面上的模型侦听', () => {
+    const store = useLive2dStore()
+    expect(store.motionStop).toBeUndefined()
+
+    const motion = { group: 'TapBody', index: 0 }
+    store.stopMotion(motion)
+    const first = store.motionStop
+    expect(first).toEqual(motion)
+    expect(first).not.toBe(motion)
+
+    store.stopMotion(motion)
+    expect(store.motionStop).not.toBe(first)
   })
 })
 
