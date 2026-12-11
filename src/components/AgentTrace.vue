@@ -5,8 +5,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ASK_USER_TOOL } from '@/agent/ask'
 import { COMPLEX_MAX_STEPS, LOAD_SKILLS_TOOL } from '@/agent/executor'
 import { PLAN_TOOL, planProgress } from '@/agent/plan'
-import { builtinSkills } from '@/agent/skills'
 import { isTraceRunning, traceStats } from '@/agent/trace'
+import { useAgentStore } from '@/stores/agent'
+import { useMcpStore } from '@/stores/mcp'
 
 const props = defineProps<{
   trace: AgentTrace
@@ -83,10 +84,13 @@ function toggleTool(tool: TraceTool) {
 
 // ===== 文字 =====
 
-// 工具名对应的技能名称
-const toolSkillNames = new Map(builtinSkills.flatMap((skill) => Object.keys(skill.tools).map((name) => [name, skill.name] as const)))
+const agentStore = useAgentStore()
+const mcpStore = useMcpStore()
+
+// 工具名对应的技能名称（MCP 服务器的工具对应服务器的名称）
+const toolSkillNames = new Map(agentStore.skills.flatMap((skill) => Object.keys(skill.tools).map((name) => [name, skill.name] as const)))
 // 技能 id → 名称（用户指定的技能记录的是 id）
-const skillName = (id: string) => builtinSkills.find((skill) => skill.id === id)?.name ?? id
+const skillName = (id: string) => agentStore.getSkillById(id)?.name ?? id
 
 // 执行过程中内置的工具（不属于任何技能）
 const BUILTIN_TOOL_LABELS: Record<string, string> = {
@@ -96,11 +100,12 @@ const BUILTIN_TOOL_LABELS: Record<string, string> = {
 }
 
 function toolLabel(name: string): string {
-  return BUILTIN_TOOL_LABELS[name] ?? name
+  const mcp = mcpStore.findTool(name)
+  return BUILTIN_TOOL_LABELS[name] ?? (mcp ? mcp.tool.title ?? mcp.tool.mcpName : name)
 }
 
 function toolSkill(name: string): string {
-  return name in BUILTIN_TOOL_LABELS ? '' : toolSkillNames.get(name) ?? ''
+  return name in BUILTIN_TOOL_LABELS ? '' : toolSkillNames.get(name) ?? mcpStore.findTool(name)?.server ?? ''
 }
 
 // ===== 执行计划 =====

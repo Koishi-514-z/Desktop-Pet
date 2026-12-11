@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import type { ModelRole } from '@/stores/models'
 import { computed } from 'vue'
+import { CODING_SKILL_ID } from '@/agent/skills/coding'
 import { AUDIO_SKILL_ID } from '@/utils/audios'
 import { useAgentStore } from '@/stores/agent'
+import { useCodingStore } from '@/stores/coding'
 import { useLanguageStore } from '@/stores/language'
 import { useMemoryStore } from '@/stores/memory'
 import { useProactiveStore } from '@/stores/proactive'
@@ -11,6 +13,7 @@ import ModelRoleField from './ModelRoleField.vue'
 
 const providersStore = useProvidersStore()
 const agentStore = useAgentStore()
+const codingStore = useCodingStore()
 const memoryStore = useMemoryStore()
 const proactiveStore = useProactiveStore()
 const languageStore = useLanguageStore()
@@ -65,6 +68,14 @@ const GROUPS: RoleGroup[] = [
         role: 'executor',
         desc: '是任务时用它调用工具完成请求，技能内部的模型调用（如深度研究、划词处理）也用它。需要擅长调用工具的模型',
         idle: agentIdle,
+      },
+      {
+        role: 'coding',
+        desc: '「编程」技能交给 OpenCode 写代码时使用，需要擅长写代码、调用工具的模型。只支持 OpenAI、Anthropic、Google 协议的服务商；也可以在「Agent」页改为使用 OpenCode 自己配置的模型',
+        idle: () => {
+          if (!agentStore.enabled || !agentStore.isSkillEnabled(CODING_SKILL_ID)) return '「编程」技能没有启用，现在用不到'
+          return codingStore.useOpenCodeModel ? '已设为使用 OpenCode 自己配置的模型，现在用不到' : ''
+        },
       },
     ],
   },

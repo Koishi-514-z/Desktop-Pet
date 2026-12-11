@@ -41,6 +41,16 @@ export interface Skill {
   instructions: string | ((context: InstructionContext) => string)
   /** 技能提供的工具，工具名在所有技能之间必须唯一；多个技能可以共用同一个工具对象（如 read_file） */
   tools: ToolSet
+  /**
+   * 只能在 Agent 进程中使用（如 MCP 服务器：界面中的只是名称与说明，工具由 Agent 进程提供）。
+   * 在界面中运行 Agent 时不使用这些技能
+   */
+  sidecarOnly?: boolean
+  /**
+   * 主动交互时可以使用的工具。内置技能在 proactive/skills.ts 中统一列出；
+   * MCP 服务器的由用户在设置中选择（只有服务器声明为只读的工具）
+   */
+  proactiveTools?: readonly string[]
 }
 
 /**

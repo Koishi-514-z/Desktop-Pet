@@ -12,10 +12,10 @@ export const PROACTIVE_TOOLS: Record<string, readonly string[] | 'all'> = {
   web: ['web_search', 'read_webpage'],
 }
 
-/** 从启用的技能中挑出主动交互可以使用的，并只保留其中读取信息的工具 */
+/** 从启用的技能中挑出主动交互可以使用的，并只保留其中读取信息的工具（MCP 服务器的见 Skill.proactiveTools） */
 export function proactiveSkills(skills: readonly Skill[]): Skill[] {
   return skills.flatMap((skill): Skill[] => {
-    const allowed = PROACTIVE_TOOLS[skill.id]
+    const allowed = PROACTIVE_TOOLS[skill.id] ?? skill.proactiveTools
     if (!allowed) return []
     const tools = allowed === 'all' ? skill.tools : Object.fromEntries(Object.entries(skill.tools).filter(([name]) => allowed.includes(name)))
     if (Object.keys(tools).length === 0) return []

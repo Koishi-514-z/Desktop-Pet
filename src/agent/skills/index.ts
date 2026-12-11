@@ -1,6 +1,7 @@
 import type { Skill } from '@/agent/types'
 import { appsSkill } from '@/agent/skills/apps'
 import { audioSkill } from '@/agent/skills/audio'
+import { codingSkill } from '@/agent/skills/coding'
 import { datetimeSkill } from '@/agent/skills/datetime'
 import { diagnosticsSkill } from '@/agent/skills/diagnostics'
 import { filesSkill } from '@/agent/skills/files'
@@ -32,6 +33,7 @@ export const builtinSkills: readonly Skill[] = [
   filesSkill,
   officeSkill,
   scriptsSkill,
+  codingSkill,
   webSkill,
   researchSkill,
   appsSkill,

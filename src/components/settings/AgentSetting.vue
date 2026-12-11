@@ -5,6 +5,8 @@ import { SCREEN_CAPTURE_PERMISSION } from '@/agent/skills/screen'
 import { isTauri } from '@/composables/desktop'
 import { useAgentStore } from '@/stores/agent'
 import { DEFAULT_SHORTCUTS, useCaptureStore } from '@/stores/capture'
+import CodingSetting from '@/components/settings/CodingSetting.vue'
+import McpServers from '@/components/settings/McpServers.vue'
 import ShortcutRecorder from '@/components/settings/ShortcutRecorder.vue'
 
 const agentStore = useAgentStore()
@@ -113,6 +115,10 @@ const askBeforeScreenCapture = computed({
         </span>
       </label>
     </section>
+
+    <McpServers />
+
+    <CodingSetting />
 
     <section class="tile">
       <header class="tile-head">

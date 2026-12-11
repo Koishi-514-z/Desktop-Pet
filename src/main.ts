@@ -4,7 +4,8 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import { initDesktopWindow } from './composables/desktop'
-import { sidecarAgent } from './host/sidecar'
+import { keepSidecarConnected } from './host/sidecar'
+import { useMcpStore } from './stores/mcp'
 import './css/base.css'
 
 const app = createApp(App)
@@ -24,5 +25,8 @@ for (const type of ['dragover', 'drop'] as const) {
 
 initDesktopWindow()
 
-// 提前连接 Agent 进程（桌面应用中），第一次对话时不用等；没有连上时 Agent 在界面中运行
-void sidecarAgent()
+// MCP 服务器的配置：连接上 Agent 进程后发过去，由 Agent 进程启动、连接服务器
+useMcpStore()
+
+// 提前连接 Agent 进程（桌面应用中），第一次对话时不用等，并保持连接（断开后重新连接）；没有连上时 Agent 在界面中运行
+keepSidecarConnected()

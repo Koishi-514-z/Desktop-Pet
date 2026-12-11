@@ -1,5 +1,6 @@
 import type { AgentResult, AgentRunOptions, PermissionRequest } from '@/agent'
 import type { CharacterTurn } from '@/character/types'
+import type { RemoteAgent } from '@/host/remote'
 import { MockLanguageModelV3 } from 'ai/test'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,6 +15,11 @@ const mocks = vi.hoisted(() => ({
   // 角色状态：按场景整理出的说明（默认没有要说的，不附加任何内容），以及用来更新的每一轮
   characterText: (_scene: string): string => '',
   characterTurns: [] as CharacterTurn[],
+  // 保存的数据（模拟界面刷新前保存的会话）
+  stored: new Map<string, unknown>(),
+  // Agent 进程（null：没有连上，在界面中运行）与连接上时的回调
+  remote: null as RemoteAgent | null,
+  connectListeners: [] as ((agent: RemoteAgent) => void)[],
 }))
 
 // 测试用的角色状态：说明由 characterText 决定，更新时记下这一轮
@@ -37,8 +43,22 @@ vi.mock('@/character/modules', async () => {
 // 会话数据保存在内存里（不用 IndexedDB）
 vi.mock('@/composables/storage', async () => {
   const { ref } = await import('vue')
-  return { useIndexedDBStorage: <T>(_key: string, initial: T) => ({ data: ref(initial), ready: Promise.resolve() }) }
+  return {
+    useIndexedDBStorage: <T>(key: string, initial: T) => ({
+      data: ref(mocks.stored.has(key) ? structuredClone(mocks.stored.get(key)) as T : initial),
+      ready: Promise.resolve(),
+    }),
+  }
 })
+vi.mock('@/host/sidecar', () => ({
+  sidecarEnabled: () => false,
+  sidecarAgent: async () => mocks.remote,
+  nextSidecarConnection: async () => null,
+  onSidecarConnect: (listener: (agent: RemoteAgent) => void) => {
+    mocks.connectListeners.push(listener)
+    return () => {}
+  },
+}))
 vi.mock('@/utils/llm', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/utils/llm')>(),
   resolveLanguageModel: (provider: { id: string }, modelId?: string) => mocks.resolveModel?.(provider.id, modelId ?? '') ?? mocks.model,
@@ -103,6 +123,9 @@ beforeEach(() => {
   mocks.resolveModel = null
   mocks.characterText = () => ''
   mocks.characterTurns.length = 0
+  mocks.stored.clear()
+  mocks.remote = null
+  mocks.connectListeners.length = 0
   // store 中注册了 onMounted，在组件外创建时 Vue 会给出提示，这里不关心
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
@@ -593,5 +616,92 @@ describe('各部分使用的模型', () => {
     expect(mocks.runAgent).toHaveBeenCalledWith(expect.objectContaining({ model: mocks.model, routerModel: mocks.model, visionModel: mocks.model }))
     expect(memorize).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ model: mocks.model }))
     await vi.waitFor(() => expect(afterTurn).toHaveBeenCalledWith(expect.anything(), expect.anything(), { model: mocks.model }))
+  })
+})
+
+describe('界面刷新后接回 Agent 进程中的运行', () => {
+  // 连接上时 MCP 的配置也会发过去（这里不关心）
+  const fakeAgent = (parts: Partial<RemoteAgent>) => ({
+    onMcpStatus: () => () => {},
+    configureMcp: async () => [],
+    setMcpRoots: () => {},
+    ...parts,
+  }) as unknown as RemoteAgent
+  const agentResult: AgentResult = {
+    skills: [],
+    toolCalls: [{ toolName: 'deep_research', input: { topic: 'TTS' }, output: { title: '开源 TTS 调研' } }],
+    displays: [],
+    summary: '调研完成：主流路线有三种。',
+  }
+
+  it('在 Agent 进程中运行时，带上这一轮属于哪个会话的哪条回复', async () => {
+    mocks.model = streamingModel([{ deltas: ['好的'] }])
+    const run = vi.fn<RemoteAgent['run']>(async () => null)
+    mocks.remote = { run } as unknown as RemoteAgent
+    const chat = useChatStore()
+    vi.spyOn(useMemoryStore(), 'recall').mockResolvedValue(null)
+
+    await chat.sendMessage('你好')
+    const tag = JSON.parse(run.mock.calls[0]![1]!.tag!) as unknown
+    expect(tag).toEqual({ sessionId: chat.currentSession!.id, assistantIndex: 2 })
+  })
+
+  it('连上后接回刷新前的运行，接着完成那一轮回复；接不回来的打断', async () => {
+    mocks.stored.set('chat/sessions', [{
+      id: 's1',
+      title: '调研',
+      messages: [
+        { role: 'system', content: '人设' },
+        { role: 'user', content: '调研一下开源 TTS', images: [{ id: 'img-1', width: 1, height: 1 }] },
+        // 刷新时正在执行工具：占位回复还没有文字
+        { role: 'assistant', content: '', trace: { startedAt: 1, nodes: [] } },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    }])
+    const model = streamingModel([{ deltas: ['调研做好啦～'] }])
+    mocks.model = model
+    const attach = vi.fn<RemoteAgent['attach']>(async (_runId, task) => {
+      task.setStatus?.('深度研究：阅读网页')
+      // 刷新前已经附加过的图片会补发一次
+      task.attachImages?.([{ id: 'img-1', width: 1, height: 1 }, { id: 'img-2', width: 2, height: 2 }])
+      return agentResult
+    })
+    const cancel = vi.fn<RemoteAgent['cancel']>()
+    const agent = fakeAgent({
+      listRuns: async () => [
+        { runId: 'run-1', mode: 'chat', tag: JSON.stringify({ sessionId: 's1', assistantIndex: 2 }), finished: false },
+        { runId: 'run-2', mode: 'proactive', finished: false },
+        { runId: 'run-3', mode: 'chat', tag: JSON.stringify({ sessionId: 'deleted', assistantIndex: 2 }), finished: true },
+      ],
+      attach,
+      cancel,
+    })
+    mocks.remote = agent
+    const chat = useChatStore()
+    vi.spyOn(useMemoryStore(), 'recall').mockResolvedValue(null)
+
+    for (const listener of mocks.connectListeners) listener(agent)
+    const session = () => chat.sessions.find((item) => item.id === 's1')!
+    await vi.waitFor(() => expect(session().messages[2]!.content).toBe('调研做好啦～'))
+
+    expect(attach.mock.calls[0]![0]).toBe('run-1')
+    expect(cancel.mock.calls.map(([runId]) => runId)).toEqual(['run-2', 'run-3'])
+    // 没有新增消息：接着完成原来的那条回复，执行结果交给角色回复
+    expect(session().messages).toHaveLength(3)
+    expect(session().messages[2]).toMatchObject({ role: 'assistant', skills: [] })
+    expect(session().messages[1]!.images).toEqual([{ id: 'img-1', width: 1, height: 1 }, { id: 'img-2', width: 2, height: 2 }])
+    const latest = promptText(model.doStreamCalls[0]!.prompt.at(-1))
+    expect(latest.startsWith('调研一下开源 TTS')).toBe(true)
+    expect(latest).toContain('调研完成：主流路线有三种。')
+  })
+
+  it('只在第一次连上时找：之后断开重连时不重复接回', async () => {
+    const listRuns = vi.fn<RemoteAgent['listRuns']>(async () => [])
+    const agent = fakeAgent({ listRuns })
+    useChatStore()
+    for (const listener of mocks.connectListeners) listener(agent)
+    for (const listener of mocks.connectListeners) listener(agent)
+    await vi.waitFor(() => expect(listRuns).toHaveBeenCalledTimes(1))
   })
 })

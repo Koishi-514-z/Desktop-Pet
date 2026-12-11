@@ -9,6 +9,8 @@ import { EnvHttpProxyAgent, fetch as undiciFetch } from 'undici'
  * 定时重新读取，用户中途开关代理也能跟上。
  *
  * 不支持：自动配置脚本（PAC）、SOCKS 代理；macOS / Linux 的系统代理设置（只看环境变量）
+ *
+ * 本机运行的 MCP 服务器是单独的进程，同样读不到系统代理：启动时把读到的代理以环境变量的形式交给它（见 proxyEnv）
  */
 
 export interface ProxySettings {
@@ -104,6 +106,30 @@ function readWindowsProxy(): Promise<ProxySettings | null> {
   })
 }
 
+/** 当前使用的系统代理（读注册表得到的；用环境变量中的代理时为 null） */
+let systemProxy: ProxySettings | null = null
+
+/**
+ * 交给子进程（本机运行的 MCP 服务器）的代理环境变量：环境变量中设置了代理时原样传递，
+ * 否则用读到的系统代理。很多程序（Node.js 的 undici、Python 的 requests / httpx）会读这些变量
+ */
+export function proxyEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  if (hasEnvProxy(env)) {
+    return Object.fromEntries([...ENV_PROXY_NAMES, 'NO_PROXY', 'no_proxy'].flatMap((name) => (env[name] ? [[name, env[name]]] : [])))
+  }
+  if (!systemProxy) return {}
+  const result: Record<string, string> = {}
+  const pairs = [
+    [['HTTP_PROXY', 'http_proxy'], systemProxy.httpProxy],
+    [['HTTPS_PROXY', 'https_proxy'], systemProxy.httpsProxy],
+    [['NO_PROXY', 'no_proxy'], systemProxy.noProxy],
+  ] as const
+  for (const [names, value] of pairs) {
+    if (value) for (const name of names) result[name] = value
+  }
+  return result
+}
+
 const warned = new Set<string>()
 function warnOnce(key: string, message: string) {
   if (warned.has(key)) return
@@ -124,6 +150,7 @@ export async function installProxy(): Promise<() => void> {
     const key = JSON.stringify(settings)
     if (key === current) return
     current = key
+    systemProxy = settings
     const previous = dispatcher
     dispatcher = settings ? new EnvHttpProxyAgent(settings) : null
     // 进行中的请求用完再关

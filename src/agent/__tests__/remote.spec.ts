@@ -2,8 +2,10 @@
 import type { LanguageModel } from 'ai'
 import type { AgentHost, AudioHost, FilesHost, WebHost } from '@/agent/host'
 import type { TextChannel } from '@/agent/remote/protocol'
+import type { AgentServerOptions, McpService } from '@/agent/remote/server'
 import type { AgentEvent, PermissionRequest, Skill } from '@/agent/types'
 import type { AgentTask } from '@/host/runner'
+import type { McpServers, McpServerStatus } from '@/mcp/config'
 import type { ModelSpec, ModelUsageSource } from '@/utils/language-models'
 import { createBirpc } from 'birpc'
 import { simulateReadableStream, tool, wrapLanguageModel } from 'ai'
@@ -144,6 +146,44 @@ const weatherSkill: Skill = {
 
 const SERVER_SKILLS = [probeSkill, weatherSkill]
 
+// MCP 服务器提供的技能：只在 Agent 进程中有工具，界面中只有名称与说明
+const mcpSkill: Skill = {
+  id: 'mcp_github',
+  name: 'github',
+  description: 'GitHub（MCP 服务器）',
+  instructions: '使用 GitHub',
+  tools: {
+    github__search: tool({
+      description: '搜索仓库',
+      inputSchema: z.object({ q: z.string() }),
+      execute: async ({ q }, options) => {
+        const permitted = await getSkillContext(options).requestPermission?.({ kind: 'mcp:github:search', title: '搜索仓库', reason: '测试' })
+        return { items: [q], permitted }
+      },
+    }),
+  },
+}
+
+/** Agent 进程中的 MCP 服务器：配置后返回连接中的状态，之后的变化由测试发出 */
+function fakeMcp() {
+  const listeners = new Set<(statuses: McpServerStatus[]) => void>()
+  return {
+    configure: vi.fn<McpService['configure']>((servers) => Object.keys(servers).map((name) => ({ name, state: 'connecting' as const, tools: [] }))),
+    reconnect: vi.fn<McpService['reconnect']>(),
+    setRoots: vi.fn<McpService['setRoots']>(),
+    skills: () => [mcpSkill],
+    onStatus: (listener: (statuses: McpServerStatus[]) => void) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    emit: (statuses: McpServerStatus[]) => {
+      for (const listener of listeners) listener(statuses)
+    },
+  }
+}
+
 /** 宿主的状态：每次运行开始时读取一份发给 Agent 进程 */
 function stateHost(overrides: Parameters<typeof createFakeHost>[0] = {}): AgentHost {
   return createFakeHost({
@@ -161,14 +201,14 @@ afterEach(() => {
   for (const connection of connections.splice(0)) connection.close()
 })
 
-async function connect(host: AgentHost, models: Record<string, LanguageModel> = {}) {
+async function connect(host: AgentHost, models: Record<string, LanguageModel> = {}, mcp?: McpService, extra: Partial<AgentServerOptions> = {}) {
   const [serverSide, clientSide] = channelPair()
   const createModel = vi.fn<(model: ModelSpec, onUsage: (usage: unknown) => void) => LanguageModel>((model, onUsage) => wrapLanguageModel({
     // 直接调用工具时不会用到模型
     model: (models[model.modelId] ?? new MockLanguageModelV3()) as Parameters<typeof wrapLanguageModel>[0]['model'],
     middleware: usageMiddleware(onUsage),
   }))
-  const server = serveAgent(serverSide, { skills: SERVER_SKILLS, createModel })
+  const server = serveAgent(serverSide, { skills: SERVER_SKILLS, createModel, ...(mcp ? { mcp } : {}), ...extra })
   const onUsage = vi.fn<(source: ModelUsageSource, usage: unknown) => void>()
   const agent = await connectRemoteAgent(clientSide, { host, onUsage })
   connections.push(server, { close: () => agent.close() })
@@ -349,6 +389,70 @@ describe('在 Agent 进程中运行', () => {
     await expect(server.rpc.host('1', 'files', 'constructor', [])).rejects.toThrow('宿主没有 files.constructor')
     await expect(server.rpc.host('2', 'process', 'exit', [])).rejects.toThrow('宿主没有 process.exit')
     await expect(server.rpc.host('3', 'files', 'notAMethod', [])).rejects.toThrow('files.notAMethod')
+  })
+
+  it('mCP：界面把配置发给 Agent 进程，返回当前的状态；之后的变化报告给界面', async () => {
+    const mcp = fakeMcp()
+    const { agent } = await connect(stateHost(), {}, mcp)
+    const reports: McpServerStatus[][] = []
+    const stop = agent.onMcpStatus((statuses) => reports.push(statuses))
+    const servers: McpServers = { github: { command: 'npx', args: ['-y', 'github-mcp'] } }
+
+    expect(await agent.configureMcp(servers)).toEqual([{ name: 'github', state: 'connecting', tools: [] }])
+    expect(mcp.configure).toHaveBeenCalledWith(servers)
+
+    mcp.emit([{ name: 'github', state: 'ready', tools: [] }])
+    await vi.waitFor(() => expect(reports).toEqual([[{ name: 'github', state: 'ready', tools: [] }]]))
+    agent.reconnectMcp('github')
+    await vi.waitFor(() => expect(mcp.reconnect).toHaveBeenCalledWith('github'))
+    agent.setMcpRoots([{ name: '文档', path: 'D:\\Docs' }])
+    await vi.waitFor(() => expect(mcp.setRoots).toHaveBeenCalledWith([{ name: '文档', path: 'D:\\Docs' }]))
+
+    stop()
+    mcp.emit([])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(reports).toHaveLength(1)
+  })
+
+  it('mCP 服务器的技能在 Agent 进程中运行：界面中的只是名称（按 id 选择），结果中换回界面的技能对象', async () => {
+    const mcp = fakeMcp()
+    const requestPermission = vi.fn<(request: PermissionRequest) => Promise<boolean>>(async () => true)
+    const { agent } = await connect(stateHost(), {}, mcp)
+    const stub: Skill = { id: mcpSkill.id, name: mcpSkill.name, description: mcpSkill.description, instructions: '', tools: {}, sidecarOnly: true }
+
+    const result = await agent.run(task({ skills: [stub], directCall: { skillId: mcpSkill.id, toolName: 'github__search', input: { q: 'vue' } }, requestPermission }))
+
+    expect(result?.toolCalls[0]?.output).toEqual({ items: ['vue'], permitted: true })
+    expect(result?.skills[0]).toBe(stub)
+  })
+
+  it('依赖这次运行的技能：用这次运行的请求生成，代替同名的技能', async () => {
+    const runSkills = vi.fn<NonNullable<AgentServerOptions['runSkills']>>((request) => [{
+      ...weatherSkill,
+      tools: { get_weather: tool({ description: '查询天气', inputSchema: z.object({}), execute: async () => ({ weather: '雨', model: request.models.executor.modelId, coding: request.coding }) }) },
+    }])
+    const { agent } = await connect(stateHost(), {}, undefined, { runSkills })
+    const coding = { model: null, command: 'D:\\Tools\\opencode.exe' }
+    const result = await agent.run(task({ skills: [clientSkill(weatherSkill)], coding, directCall: { skillId: 'weather', toolName: 'get_weather', input: {} } }))
+
+    expect(runSkills).toHaveBeenCalledTimes(1)
+    // 编程设置随运行的请求发给 Agent 进程（null 表示使用编程工具自己的模型，不能丢）
+    expect(result?.toolCalls[0]?.output).toEqual({ weather: '雨', model: 'executor', coding })
+  })
+
+  it('检查编程工具：转给 Agent 进程；没有提供时报告不可用', async () => {
+    const codingStatus = vi.fn<NonNullable<AgentServerOptions['codingStatus']>>(async () => ({ found: true, path: 'C:\\opencode.exe', version: '1.19.6' }))
+    const { agent } = await connect(stateHost(), {}, undefined, { codingStatus })
+    expect(await agent.codingStatus('opencode')).toEqual({ found: true, path: 'C:\\opencode.exe', version: '1.19.6' })
+    expect(codingStatus).toHaveBeenCalledWith('opencode')
+
+    const { agent: plain } = await connect(stateHost())
+    expect(await plain.codingStatus()).toEqual({ found: false, error: '这个 Agent 进程不支持编程技能' })
+  })
+
+  it('没有提供 MCP 服务器时，配置不起作用', async () => {
+    const { agent } = await connect(stateHost())
+    expect(await agent.configureMcp({ a: { command: 'x' } })).toEqual([])
   })
 
   it('协议版本不同时不连接', async () => {

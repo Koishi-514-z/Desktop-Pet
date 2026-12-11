@@ -3,3 +3,6 @@ declare module '*?raw' {
   const content: string
   export default content
 }
+
+/** 应用的版本（package.json），构建时写入（见 vite.sidecar.config.ts） */
+declare const __APP_VERSION__: string

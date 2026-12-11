@@ -3,6 +3,7 @@ import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed, markRaw } from 'vue'
 import { builtinSkills } from '@/agent/skills'
+import { useMcpStore } from '@/stores/mcp'
 
 // Agent 设置：总开关与各技能的启用状态
 export const useAgentStore = defineStore('agent', () => {
@@ -15,10 +16,12 @@ export const useAgentStore = defineStore('agent', () => {
 
   // markRaw 避免 Vue 将工具（含 zod schema）转换为响应式代理
   const skills = builtinSkills.map((skill) => markRaw(skill))
+  // 已连接的 MCP 服务器：每个服务器是一个技能，在 MCP 设置中停用
+  const mcpStore = useMcpStore()
 
   // 本次对话可用的技能
   const activeSkills = computed<Skill[]>(() =>
-    enabled.value ? skills.filter((skill) => !disabledSkillIds.value.includes(skill.id)) : [],
+    enabled.value ? [...skills.filter((skill) => !disabledSkillIds.value.includes(skill.id)), ...mcpStore.skills] : [],
   )
 
   function isSkillEnabled(id: string) {
@@ -31,7 +34,7 @@ export const useAgentStore = defineStore('agent', () => {
   }
 
   function getSkillById(id: string) {
-    return skills.find((skill) => skill.id === id)
+    return skills.find((skill) => skill.id === id) ?? mcpStore.skills.find((skill) => skill.id === id)
   }
 
   function isAlwaysAllowed(kind: string) {

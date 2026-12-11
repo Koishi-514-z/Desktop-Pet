@@ -9,7 +9,8 @@ import { describe, expect, it } from 'vitest'
 // （类型由 tsconfig.sidecar.json 按 Node.js 环境检查）
 
 const SRC = fileURLToPath(new URL('../..', import.meta.url))
-const ENTRIES = ['agent/index.ts', 'agent/skills/index.ts', 'agent/remote/server.ts', 'utils/language-models.ts']
+// Agent 进程直接用到的模块（见 sidecar/）：网页搜索与读取网页的公共部分由 sidecar/web.ts 引用
+const ENTRIES = ['agent/index.ts', 'agent/skills/index.ts', 'agent/remote/server.ts', 'utils/language-models.ts', 'mcp/config.ts', 'web/reader.ts', 'web/search-api.ts', 'web/article.ts']
 
 /** 不能引用的模块：界面框架、状态管理、Tauri，以及界面一侧的代码 */
 const FORBIDDEN_IMPORTS = [

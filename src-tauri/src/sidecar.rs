@@ -5,7 +5,9 @@
 //! - 开发时：用 node 运行 sidecar/dist/agent.cjs（由 npm run sidecar:dev 持续构建），文件更新后自动重启
 //!
 //! Agent 进程就绪后在标准输出打印一行 `AGENT_READY {"port":…,"token":…}`，其他输出都是日志。
-//! 应用一直持有它的标准输入：应用退出（包括崩溃）时标准输入关闭，Agent 进程随之退出。
+//! 应用一直持有它的标准输入：应用退出（包括崩溃）时标准输入关闭，Agent 进程断开 MCP 服务器（结束它启动的服务器进程）后退出。
+//! 需要结束 Agent 进程时（应用退出、开发时重新构建）也是先关闭标准输入，等一会儿还没退出再强制结束，
+//! 不直接结束：否则它启动的 MCP 服务器进程会留下来。
 
 use std::{
   io::{BufRead, BufReader, Read},
@@ -23,6 +25,8 @@ const MAX_FAILURES: u32 = 5;
 /// 运行超过这么久再退出，不算作启动失败
 const STABLE_AFTER: Duration = Duration::from_secs(60);
 const READY_PREFIX: &str = "AGENT_READY ";
+/// 关闭标准输入后等待 Agent 进程自己退出的时间（它会先断开 MCP 服务器，最多用 2.5 秒）
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
 /// 界面查询到的状态
 #[derive(Clone, Serialize)]
@@ -101,12 +105,23 @@ pub fn start(app: &AppHandle) {
 /// 应用退出时结束 Agent 进程
 pub fn stop(app: &AppHandle) {
   let Some(state) = app.try_state::<SidecarState>() else { return };
-  let mut inner = state.lock();
-  inner.stopping = true;
-  inner.status = SidecarStatus::Stopped { error: None };
-  if let Some(mut child) = inner.child.take() {
-    // 先关闭标准输入让它自己退出，再确保结束
+  let child = {
+    let mut inner = state.lock();
+    inner.stopping = true;
+    inner.status = SidecarStatus::Stopped { error: None };
+    inner.child.take()
+  };
+  if let Some(mut child) = child {
+    // 先关闭标准输入让它自己退出（断开 MCP 服务器），等一会儿还没退出再结束它
     drop(child.stdin.take());
+    let deadline = Instant::now() + SHUTDOWN_GRACE;
+    while Instant::now() < deadline {
+      if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+      }
+      thread::sleep(Duration::from_millis(50));
+    }
+    log::warn!("[agent] Agent 进程没有按时退出，强制结束");
     let _ = child.kill();
     let _ = child.wait();
   }
@@ -338,8 +353,27 @@ fn watch_bundle(state: SidecarState) {
   let bundle = dev_bundle();
   let modified = || std::fs::metadata(&bundle).and_then(|meta| meta.modified()).ok();
   let mut last = modified();
+  // 已经请当前的进程退出：到这个时间还没退出就结束它
+  let mut kill_at: Option<Instant> = None;
   loop {
     thread::sleep(Duration::from_millis(500));
+    if let Some(deadline) = kill_at {
+      let mut inner = state.lock();
+      if inner.stopping {
+        return;
+      }
+      if !inner.reload {
+        // 已经重启了
+        kill_at = None;
+      } else if Instant::now() >= deadline {
+        kill_at = None;
+        if let Some(child) = inner.child.as_mut() {
+          log::warn!("[agent] Agent 进程没有按时退出，强制结束");
+          let _ = child.kill();
+        }
+      }
+    }
+
     let current = modified();
     if current.is_none() || current == last {
       continue;
@@ -355,9 +389,10 @@ fn watch_bundle(state: SidecarState) {
       return;
     }
     inner.reload = true;
-    // 结束当前的进程，supervise 读到输出结尾后马上重启
+    // 关闭标准输入，让当前的进程断开 MCP 服务器后退出；supervise 读到输出结尾后马上重启
     if let Some(child) = inner.child.as_mut() {
-      let _ = child.kill();
+      drop(child.stdin.take());
+      kill_at = Some(Instant::now() + SHUTDOWN_GRACE);
     }
   }
 }

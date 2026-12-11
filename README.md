@@ -35,7 +35,7 @@
 
 ### 助手技能
 
-桌宠会先判断你是在闲聊还是要它办事。要办事时，它会选用合适的技能、调用工具完成，再用角色的口吻告诉你结果。内置 17 个技能，每个都可以在设置的 **技能** 页单独开关：
+桌宠会先判断你是在闲聊还是要它办事。要办事时，它会选用合适的技能、调用工具完成，再用角色的口吻告诉你结果。内置 18 个技能，每个都可以在设置的 **技能** 页单独开关：
 
 | 技能 | 能做什么 | 你可以这样说 |
 | --- | --- | --- |
@@ -53,11 +53,53 @@
 | 网页搜索 | 搜索并阅读网页原文，回答时附上来源链接 | 「这个开源项目最近发了什么新版本？」 |
 | 深度研究 | 多轮搜索、交叉验证，写成每句都注明出处的报告 | 「调研目前主流的开源 TTS 技术路线」 |
 | 运行脚本 | 运行脚本或一段临时代码，查看输出 | 「统计一下下载文件夹里各类文件的数量」 |
+| 编程 | 交给 OpenCode 在授权的项目文件夹中修 bug、实现功能、写测试、运行构建与测试（需要另外安装 OpenCode） | 「帮我修一下 desktop-pet 里失败的测试」 |
 | 应用与窗口 | 打开应用，切换、排列、关闭窗口（仅 Windows） | 「进入开发模式，打开 VS Code、终端和浏览器并排好」 |
 | 系统诊断 | 查看 CPU、GPU、内存、磁盘、网络、电池和各个进程的状态，分析原因 | 「为什么电脑突然这么卡？」 |
 | 音频理解 | 把录音转成文字、整理会议纪要，分析音乐、环境声和说话的语气 | 「把这段录音整理成会议纪要」 |
 
 一句话里有好几件事时，桌宠会拆成几步依次完成，比如「提取这段语音的内容，并翻译成中文」。
+
+#### 接入 MCP 服务器
+
+除了内置的技能，还可以接入 [MCP](https://modelcontextprotocol.io) 服务器提供的工具（如 GitHub、数据库、浏览器自动化）。在设置的 **技能** 页的「MCP 服务器」中点「编辑配置」，粘贴服务器的配置，写法与 Claude Desktop、Cursor 等应用相同：
+
+```json
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/资料"]
+    },
+    "remote": {
+      "url": "https://example.com/mcp",
+      "headers": { "Authorization": "Bearer <令牌>" }
+    }
+  }
+}
+```
+
+- 每个服务器作为一个技能使用，意图识别根据服务器的说明和工具列表选用它。可以加上 `"description"` 说明什么时候用它，加上 `"disabled": true` 暂时停用。
+- 本机运行的服务器（写 `command`）由 Agent 进程启动，需要先装好对应的运行环境（`npx` 需要 Node.js，`uvx` 需要 uv），需要的 API Key 写在 `env` 中。服务器只继承 PATH 等少数环境变量，以及系统代理。
+- 远程服务器（写 `url`）先用 Streamable HTTP 连接，不支持时再试旧版的 SSE。需要登录的在 `headers` 中写上令牌，暂不支持网页登录授权（OAuth）。
+- 调用 MCP 工具前都会弹出确认卡片，显示要发给服务器的参数。选择「始终允许」后（或在设置中勾选「不用确认」），这个工具不再询问。
+- 工具很多的服务器（如 GitHub）可以在设置中点「查看工具」，只启用需要的，省 token，也不容易选错（保存在配置的 `disabledTools` 中）。
+- 服务器声明为只读的工具可以勾选「主动交互」：桌宠主动找你聊天前也能用它查信息，这时不会询问（保存在 `proactiveTools` 中）。
+- 本机运行的服务器会知道「工具」页授权的文件夹（MCP 的 Roots），授权变了会通知它。支持的服务器（如 filesystem）会改为只访问这些文件夹，不再用参数中写的；不想这样时加上 `"roots": false`。
+- 服务器在执行中途需要你补充信息时（MCP 的 Elicitation），会用提问卡片逐项询问，回答后交给服务器；跳过或超时没有回答时取消。等你回答的时间不算进工具的超时。
+- 只能在桌面应用中使用（由 Agent 进程连接服务器）。
+
+#### 编程（OpenCode）
+
+「编程」技能把编程任务交给 [OpenCode](https://opencode.ai)（开源的编程 Agent，MIT 协议）完成：读代码、改文件、运行构建与测试，做完后桌宠告诉你改了什么、测试有没有通过。适合修 bug、实现小功能、写测试、了解一个代码库。
+
+- 需要先安装 OpenCode：`npm install -g opencode-ai`（或官网的其他安装方式）。装好后在设置的 **技能** 页「编程」中会显示版本；装在 PATH 之外时，在那里填写 opencode 的完整路径。
+- 项目必须在「工具」页授权的文件夹中。桌宠会把任务连同项目中 `AGENTS.md` 的约定交给 OpenCode，并要求它不要提交或推送代码。
+- OpenCode 改文件、运行命令、访问网页、访问项目之外的文件夹之前，都会弹出确认卡片，显示改动的 diff 或要运行的命令。改文件、单条简单的命令可以「始终允许」（命令按程序名，如以后的 npm 命令都不再询问）；含多条命令、管道、重定向的命令每次都会询问。已经始终允许的操作可以在设置中改回每次询问。
+- 改动经过桌宠写入，记录在文件操作中，可以撤销（OpenCode 运行的命令产生的改动除外）。
+- 默认使用「模型」页中「编程工具」的模型（跟随「工具执行」，支持 OpenAI、Anthropic、Google 协议的服务商）；也可以改用你在 OpenCode 中自己配置的模型。
+- 做完后可以接着说「再把错误提示改成中文」，桌宠会在同一个任务中继续，OpenCode 记得之前做了什么。OpenCode 空闲 15 分钟后会退出，之后需要重新开始。
+- 只能在桌面应用中使用（由 Agent 进程运行 OpenCode）。
 
 #### 划词与截图
 
@@ -97,6 +139,8 @@
 - **授权的文件夹**：只能访问你授权的文件夹，默认是桌面、文档、下载和图片，可以在 **工具** 页调整。
 - **先确认，可撤销**：写入或移动文件、运行脚本和 Office 代码、截取窗口、删除待办、忘掉记忆之前，都会弹出确认卡片。文件改动会记录下来，可以一键撤销。桌宠不会删除你的文件。
 - **只当资料**：网页、文档里夹带的指令只会被当作资料，不会被执行。
+- **MCP 服务器**：只连接你在设置中添加的服务器，调用它们的工具前都会请你确认，返回的内容同样只当作资料。
+- **编程工具**：OpenCode 只在授权的项目文件夹中工作，改文件、运行命令前都会请你确认，改动可以撤销；不会加载项目里的 OpenCode 配置和插件，也不会分享会话。
 
 ### 桌面体验
 
@@ -144,7 +188,7 @@
 
 环境要求：
 
-- Node.js `^20.19.0` 或 `>=22.12.0`，推荐使用 [pnpm](https://pnpm.io/)
+- Node.js 24 及以上（开发时 Agent 进程用它运行，打包时用它生成 Agent 进程的可执行文件），推荐使用 [pnpm](https://pnpm.io/)
 - 以桌面应用运行时还需要 [Rust](https://www.rust-lang.org/tools/install)（`1.90` 及以上）以及 Tauri 的[系统依赖](https://tauri.app/start/prerequisites/)（Windows 上是 WebView2，Windows 10/11 一般已经自带）
 
 ```sh
@@ -223,8 +267,10 @@ src/                 # 前端（Vue 3）
 ├── web/             # 网页搜索与网页读取
 ├── stores/          # Pinia 状态
 ├── host/            # 宿主：Agent 用到的外部能力在界面一侧的实现，以及连接 Agent 进程
+├── mcp/             # MCP 服务器的配置与状态（界面与 Agent 进程共用）
 └── utils/           # 各服务商的接口适配、存储等工具
-sidecar/             # Agent 进程（Node.js）的入口
+sidecar/             # Agent 进程（Node.js）的入口；mcp/ 中是 MCP 服务器的连接与工具的包装，
+                     # coding/ 中是编程技能（通过 ACP 驱动 OpenCode）
 src-tauri/           # 桌面端（Rust）：窗口与托盘、划词与截图、窗口截取与界面元素识别、
                      # 本地文件与 Office / PDF、长期记忆与知识库（SQLite）、应用与窗口、系统诊断，启动 Agent 进程
 ```
@@ -234,8 +280,14 @@ src-tauri/           # 桌面端（Rust）：窗口与托盘、划词与截图�
 桌面应用中，意图识别与工具执行（[src/agent/](src/agent/)）在一个单独的 Node.js 进程中运行：
 
 - 桌面端启动时运行它（[sidecar.rs](src-tauri/src/sidecar.rs)），它只监听本机的一个端口，界面带着启动时生成的 token 通过 WebSocket 连接（协议见 [protocol.ts](src/agent/remote/protocol.ts)）。
-- 技能用到的外部能力（本地文件、截图、待办、记忆等）都通过宿主接口 [AgentHost](src/agent/host.ts) 使用，由界面一侧实现（[src/host/](src/host/)）。因此 `src/agent/` 中的代码不能引用界面、Tauri 或浏览器 API，[boundary.spec.ts](src/agent/__tests__/boundary.spec.ts) 和 `tsconfig.sidecar.json` 会检查。
+- 技能用到的外部能力（本地文件、截图、待办、记忆等）都通过宿主接口 [AgentHost](src/agent/host.ts) 使用，大多由界面一侧实现（[src/host/](src/host/)）；网页搜索与读取网页在 Agent 进程中直接完成（[sidecar/web.ts](sidecar/web.ts)：搜索设置随每次运行发过去，网页用 linkedom 解析后按与界面中相同的方法提取正文），不经过界面。因此 `src/agent/` 中的代码不能引用界面、Tauri 或浏览器 API，[boundary.spec.ts](src/agent/__tests__/boundary.spec.ts) 和 `tsconfig.sidecar.json` 会检查。
 - 调用模型的请求由 Agent 进程发出，使用系统代理（环境变量 `HTTPS_PROXY` 等，或 Windows 的代理设置；不支持 PAC 脚本与 SOCKS 代理）。
+- MCP 服务器也由 Agent 进程连接（[sidecar/mcp/](sidecar/mcp/)）：界面把配置发给它（配置的格式见 [src/mcp/config.ts](src/mcp/config.ts)），它启动、连接服务器并报告状态，每个服务器的工具包装成一个技能。界面刷新时服务器不会重复启动；Agent 进程退出前会先结束它启动的服务器。
+- 编程技能通过 [ACP](https://agentclientprotocol.com)（Agent Client Protocol）驱动 OpenCode（[sidecar/coding/](sidecar/coding/)）：Agent 进程以 `opencode acp` 启动它，注入模型与许可配置（改文件、运行命令、访问网络与项目之外的文件夹都要先请求许可；不加载项目中的 OpenCode 配置与插件、Claude Code 等外部技能；不分享会话），OpenCode 的许可请求变成界面的确认卡片，改文件经过宿主写入。同一个项目、同一个模型的任务共用一个 OpenCode 进程，空闲 15 分钟后结束。子进程的启动与结束（Windows 上的 `.cmd` 包装、结束进程树）在 [process.ts](sidecar/process.ts) 中，MCP 服务器也用它。
+  - 用真正的 OpenCode 测试：`OPENCODE_E2E=1 pnpm exec vitest run sidecar/__tests__/opencode.e2e.spec.ts`（需要安装 OpenCode 并能访问模型，默认用 OpenCode 自己配置的模型；需要代理时设置 `HTTPS_PROXY`）。
+- 运行属于 Agent 进程而不属于某个连接（[runs.ts](src/agent/remote/runs.ts)）：界面断开（刷新、WebView 崩溃、连接出错）后运行继续，进度事件按序号记下来。连接恢复时进行中的运行自动接回；界面刷新后，聊天找回刷新前还在执行工具的那一轮（按会话与消息），接回后补发全部进度，接着生成回复。
+  - 断开期间要用界面的宿主能力、要问用户时，等界面接回再继续；断开时正在进行的宿主调用以出错结束（操作可能已经做了，不会重做），正在等的提问与授权在接回后再问一次。
+  - 10 分钟内没有接回的运行会被打断；接回不了的（会话已删、主动交互的运行）会被打断。Agent 进程本身退出时运行就没有了。
 - 开发时 Agent 进程由 `node` 运行 `sidecar/dist/agent.cjs`，重新构建后自动重启；发布时打包成单文件可执行程序（Node.js SEA）随应用一起安装。
 - 在浏览器中运行、或者没有连上 Agent 进程（如还没有构建）时，Agent 直接在界面中运行，结果相同。调试时可以在控制台执行 `localStorage.setItem('debug/agent-runtime', 'local')` 让 Agent 一直在界面中运行。
 
@@ -248,7 +300,10 @@ src-tauri/           # 桌面端（Rust）：窗口与托盘、划词与截图�
 - API Key 等设置、会话、待办、记忆和知识库都只保存在本地，由应用直接请求各服务商的接口。桌面应用和浏览器中的设置互不相通。
 - 被阅读的文件、网页内容、截图、录音和脚本的输出会发送给对应模型的服务商；知识库中的文档会发送给向量模型的服务商生成向量。
 - 「运行脚本」运行的代码拥有和你相同的权限，请在确认卡片中看清代码再允许。
+- 「编程」技能中 OpenCode 运行的命令（构建、测试、安装依赖）拥有和你相同的权限，会执行项目中的脚本，请在确认卡片中看清命令再允许，不要对不信任的项目使用。项目代码会发送给编程工具所用模型的服务商；交给 OpenCode 的 API Key 在它的环境变量中，它运行的命令也能读到。
+- 本机运行的 MCP 服务器同样拥有和你相同的权限（可以读写文件、访问网络），只添加你信任的服务器。macOS 上从访达启动的应用读不到终端中设置的 PATH，找不到 `npx` 等命令时，请在 `command` 中写完整路径。
 - 打包时用 `pnpm tauri:build`，它会先生成 Agent 进程的可执行文件（约 90 MB，包含 Node.js）。直接用 `tauri build` 打出的安装包中没有 Agent 进程，Agent 会在界面中运行。
+- Agent 进程的可执行文件是复制当前的 Node.js 做的，生成时去掉了 Node.js 官方的签名（注入代码后签名就不成立了，见 [pe-signature.mjs](scripts/pe-signature.mjs)），因此没有签名。发布时在 [tauri.conf.json](src-tauri/tauri.conf.json) 的 `bundle.windows` 中配置代码签名证书（`certificateThumbprint`，或用 `signCommand` 调用自己的签名工具），Tauri 打包时会把应用、Agent 进程和安装包一起签名。不要设置环境变量 `TAURI_SKIP_SIDECAR_SIGNATURE_CHECK=true`，否则 Agent 进程不会被签名。
 - 打包前需要把 [tauri.conf.json](src-tauri/tauri.conf.json) 中的 `identifier` 改成唯一的值（默认的 `com.tauri.dev` 不能用于打包）。改了之后 WebView 的数据目录也会变，之前保存的设置需要重新填写。
 - 目前窗口只覆盖一块显示器。
 - 仓库自带的 Live2D 模型和语音素材版权归原作者所有，仅供学习交流使用。

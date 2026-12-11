@@ -3,6 +3,8 @@ import type { AgentEvent, AgentResult, DirectToolCall, PermissionRequest, Skill,
 import type { AgentTrace } from '@/agent/trace'
 import type { CharacterScene, CharacterTurn } from '@/character/types'
 import type { RecalledMemory, RememberedMemory } from '@/memory/types'
+import type { RemoteAgent } from '@/host/remote'
+import type { AgentTask } from '@/host/runner'
 import type { CharacterReading } from '@/stores/character'
 import type { DueReminder } from '@/stores/reminders'
 import type { AudioRef } from '@/utils/audios'
@@ -21,9 +23,11 @@ import { errorMessage, formatDateTime, truncate } from '@/agent/utils'
 import { extractEmotionTags } from '@/utils/emotion-tags'
 import { stripReplyTags } from '@/utils/motion-tags'
 import { useIndexedDBStorage } from '@/composables/storage'
-import { runAgentTask } from '@/host/runner'
+import { cancelAgentRun, resumeAgentTask, runAgentTask } from '@/host/runner'
+import { onSidecarConnect } from '@/host/sidecar'
 import { useAgentStore } from '@/stores/agent'
 import { useCharacterStore } from '@/stores/character'
+import { useCodingStore } from '@/stores/coding'
 import { useLanguageStore } from '@/stores/language'
 import { usePersonaStore } from '@/stores/persona'
 import { useProvidersStore } from '@/stores/providers'
@@ -107,9 +111,38 @@ export interface ProactiveSpeakOptions {
   skills?: Skill[]
 }
 
-// 一轮回复的触发方式：用户发言，或系统事件（如提醒到时、主动交互）
+// 在 Agent 进程中运行的一轮回复属于哪个会话的哪条回复：随运行交给 Agent 进程（见 runAgentTask 的 tag），
+// 界面刷新后据此接回运行。directCall：这一轮是划词工具栏上的按钮（一次性的操作，不整理记忆）
+interface RunTarget {
+  sessionId: string
+  assistantIndex: number
+  directCall?: boolean
+}
+
+// 界面刷新前开始、还在 Agent 进程中继续的运行（见 recoverRuns）
+interface ResumeTarget extends RunTarget {
+  runId: string
+}
+
+function runTag(target: RunTarget): string {
+  return JSON.stringify(target)
+}
+
+function parseRunTag(tag: string | undefined): RunTarget | null {
+  try {
+    const value = JSON.parse(tag ?? '') as Partial<RunTarget>
+    if (typeof value.sessionId !== 'string' || !Number.isInteger(value.assistantIndex)) return null
+    return { sessionId: value.sessionId, assistantIndex: value.assistantIndex!, ...(value.directCall ? { directCall: true } : {}) }
+  }
+  catch {
+    return null
+  }
+}
+
+// 一轮回复的触发方式：用户发言，或系统事件（如提醒到时、主动交互）。
+// resume：接回界面刷新前开始的运行，用户消息与占位回复都已经在会话中
 type Turn =
-  | { type: 'user', content: string } & SendMessageOptions
+  | { type: 'user', content: string, resume?: ResumeTarget } & SendMessageOptions
   | { type: 'event', content: string, proactive?: ProactiveSpeakOptions }
 
 // 用户对授权请求的回应
@@ -218,6 +251,11 @@ export interface ChatSession {
   messages: ChatMessage[]
   createdAt: number
   updatedAt: number
+}
+
+// 附加的图片、音频中还没有的（按 id）
+function newRefs<T extends { id: string }>(existing: T[] | undefined, added: T[]): T[] {
+  return added.filter((ref) => !existing?.some((item) => item.id === ref.id))
 }
 
 function createSessionId(): string {
@@ -483,11 +521,18 @@ export const useChatStore = defineStore('chat', () => {
       return ''
     }
     const proactive = turn.type === 'event' ? turn.proactive : undefined
+    const resume = turn.type === 'user' ? turn.resume : undefined
+    // 接回的运行：那条回复要还在（排队期间会话可能被删掉了），否则不再需要这次运行
+    const resumedSession = resume ? resumableSession(resume) : null
+    if (resume && !resumedSession) {
+      cancelAgentRun(resume.runId)
+      return ''
+    }
     onStartHooks.value.forEach(hook => hook())
 
-    const session = ensureCurrentSession()
+    const session = resumedSession ?? ensureCurrentSession()
 
-    if (turn.type === 'user') {
+    if (turn.type === 'user' && !resume) {
       const quote = turn.quote?.trim()
       const images = turn.images?.slice(0, MAX_IMAGES)
       const audios = turn.audios?.slice(0, MAX_AUDIOS)
@@ -507,7 +552,7 @@ export const useChatStore = defineStore('chat', () => {
         session.title = (turn.content || attachmentTitle).slice(0, SESSION_TITLE_LENGTH)
       }
     }
-    else {
+    else if (turn.type === 'event') {
       // 系统事件以隐藏的用户消息告知 LLM，同时保持 user / assistant 交替，兼容各服务商
       session.messages.push({ role: 'user', content: buildEventMessage(turn.content), hidden: true })
     }
@@ -519,25 +564,33 @@ export const useChatStore = defineStore('chat', () => {
     replyController = controller
     const { signal } = controller
 
-    // 请求消息不包含下面新增的占位回复；系统提示词单独传入，以便附加技能执行结果
-    const systemPrompt = session.messages.find((m) => m.role === 'system')?.content ?? personaStore.systemPrompt
+    // 请求消息不包含下面新增的占位回复（接回的运行：占位回复已经在会话中，对话到这一轮的用户消息为止）；
+    // 系统提示词单独传入，以便附加技能执行结果
+    const history = resume ? session.messages.slice(0, resume.assistantIndex) : session.messages
+    const systemPrompt = history.find((m) => m.role === 'system')?.content ?? personaStore.systemPrompt
     // 角色扮演阶段的对话：桌宠之前的回复带着情绪标签与动作标签，模型才会照着继续使用标签（否则对话一长，标签越用越少）。
     // 会话很长时只带最近的部分（见 trimDialog），更早的事情由长期记忆负责
-    const dialog = trimDialog(toModelMessages(session.messages, { withEmotionTags: true }))
+    const dialog = trimDialog(toModelMessages(history, { withEmotionTags: true }))
     // 检索记忆用的对话不带标签（标签对语义检索只是干扰）
-    const plainDialog = toModelMessages(session.messages)
+    const plainDialog = toModelMessages(history)
     // 交给 Agent 的对话不带标签，附上之前每轮的工具调用记录，追问时可以直接使用其中的路径等信息
-    const agentDialog = toModelMessages(session.messages, { withToolLogs: true })
+    const agentDialog = toModelMessages(history, { withToolLogs: true })
 
     // 占位的 assistant 消息，随流式响应实时更新其内容；使用 Agent 时同时记录执行过程
     const usesAgent = turn.type === 'user' || !!proactive?.skills?.length
-    session.messages.push({
-      role: 'assistant',
-      content: '',
-      ...(usesAgent ? { trace: createTrace() } : {}),
-      ...(proactive ? { proactive: { trigger: proactive.label } } : {}),
-    })
-    const assistantIndex = session.messages.length - 1
+    if (resume) {
+      // 执行过程从头再收一遍（Agent 进程补发这次运行的所有事件）
+      session.messages[resume.assistantIndex]!.trace = createTrace()
+    }
+    else {
+      session.messages.push({
+        role: 'assistant',
+        content: '',
+        ...(usesAgent ? { trace: createTrace() } : {}),
+        ...(proactive ? { proactive: { trigger: proactive.label } } : {}),
+      })
+    }
+    const assistantIndex = resume?.assistantIndex ?? session.messages.length - 1
     // 通过会话取出（响应式的）执行过程再修改，界面才会随之更新
     const trace = () => session.messages[assistantIndex]?.trace
 
@@ -570,7 +623,7 @@ export const useChatStore = defineStore('chat', () => {
 
       // 阶段一、二：意图识别与工具执行，不需要技能时返回 null
       if (turn.type === 'user') {
-        agentResult = await runAgentTask({
+        const task: AgentTask = {
           models: {
             executor: executorModel,
             // 意图识别只区分闲聊与任务，可以用便宜快速的小模型
@@ -579,6 +632,8 @@ export const useChatStore = defineStore('chat', () => {
             // 听音频的模型只有音频理解技能用到：配置有误时退回执行模型（由技能提示换一个模型），不影响其他请求
             audio: modelsStore.tryResolveSpec('audio') ?? undefined,
           },
+          // 编程技能交给编程工具（OpenCode）时用的模型与路径
+          coding: useCodingStore().runSettings(),
           messages: agentDialog,
           // 相关记忆也提供给工具执行阶段，便于推断用户没有明说的参数（如所在城市）
           background: recallPromise.then((recalled) => recalled?.facts ?? ''),
@@ -597,17 +652,22 @@ export const useChatStore = defineStore('chat', () => {
           // 参数不明确时，在执行中途向用户提问，回答后继续
           askUser,
           setStatus: (status) => { agentStatus.value = status },
-          // 工具产生的图片（如截图）附加到这轮的用户消息上，后续追问时图片理解技能可以继续使用
+          // 工具产生的图片（如截图）附加到这轮的用户消息上，后续追问时图片理解技能可以继续使用。
+          // 接回的运行会补发刷新前已经附加过的，按 id 去重
           attachImages: (images) => {
             const userMessage = session.messages[assistantIndex - 1]
-            if (userMessage?.role === 'user') userMessage.images = [...(userMessage.images ?? []), ...images]
+            if (userMessage?.role === 'user') userMessage.images = [...(userMessage.images ?? []), ...newRefs(userMessage.images, images)]
           },
           // 技能读取的音频（如授权文件夹中的音频文件）同样附加到这轮的用户消息上
           attachAudios: (audios) => {
             const userMessage = session.messages[assistantIndex - 1]
-            if (userMessage?.role === 'user') userMessage.audios = [...(userMessage.audios ?? []), ...audios]
+            if (userMessage?.role === 'user') userMessage.audios = [...(userMessage.audios ?? []), ...newRefs(userMessage.audios, audios)]
           },
-        })
+        }
+        // 在 Agent 进程中运行时，界面刷新后可以接回（见 recoverRuns）
+        agentResult = resume
+          ? await resumeAgentTask(resume.runId, task)
+          : await runAgentTask(task, { tag: runTag({ sessionId: session.id, assistantIndex, ...(turn.directCall ? { directCall: true } : {}) }) })
       }
       else if (proactive?.skills?.length) {
         agentResult = await runAgentTask({
@@ -704,7 +764,7 @@ export const useChatStore = defineStore('chat', () => {
       // 划词、截图工具栏上的按钮是一次性的操作，不需要整理记忆；
       // 用户在查看或要求忘掉记忆时也不整理，避免刚忘掉的事又被记回去
       const usedMemorySkill = agentResult?.skills.some((skill) => skill.id === MEMORY_SKILL_ID) ?? false
-      if (turn.type === 'user' && !turn.directCall && !usedMemorySkill) {
+      if (turn.type === 'user' && !turn.directCall && !resume?.directCall && !usedMemorySkill) {
         rememberTurn(session, assistantIndex)
       }
       return stripReplyTags(fullText).trim()
@@ -739,6 +799,38 @@ export const useChatStore = defineStore('chat', () => {
       isStreaming.value = false
     }
   }
+
+  // 接回的运行要接着完成的那条回复：会话还在，回复还没有开始生成（刷新时正在执行工具）
+  function resumableSession(target: RunTarget): ChatSession | null {
+    const session = sessions.value.find((s) => s.id === target.sessionId)
+    const message = session?.messages[target.assistantIndex]
+    const userMessage = session?.messages[target.assistantIndex - 1]
+    return session && message?.role === 'assistant' && !message.content && userMessage?.role === 'user' ? session : null
+  }
+
+  // 界面刷新前开始的运行还在 Agent 进程中继续：连上后接回，接着完成那一轮回复（排队，与新消息依次进行）；
+  // 接不回来的（如会话已经删掉、主动交互的运行）打断
+  async function recoverRuns(agent: RemoteAgent) {
+    await sessionsReady
+    for (const run of await agent.listRuns()) {
+      const target = run.mode === 'chat' ? parseRunTag(run.tag) : null
+      const session = target && resumableSession(target)
+      if (!target || !session) {
+        agent.cancel(run.runId)
+        continue
+      }
+      const userMessage = session.messages[target.assistantIndex - 1]!
+      void enqueueReply({ type: 'user', content: userMessage.content, resume: { ...target, runId: run.runId } })
+    }
+  }
+
+  // 只在这个页面第一次连上 Agent 进程时找：之后断开重连时，进行中的运行由 runAgentTask 自己接回
+  let recovered = false
+  onSidecarConnect((agent) => {
+    if (recovered) return
+    recovered = true
+    recoverRuns(agent).catch((error) => console.warn('[chat] 接回界面刷新前的运行失败：', error))
+  })
 
   /**
    * 打断：强制结束正在进行的这一轮回复（取消意图识别、工具执行与生成回复的请求，已经生成的文字保留），

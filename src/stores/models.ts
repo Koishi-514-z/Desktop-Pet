@@ -18,6 +18,7 @@ export interface ModelChoice {
 export type ModelRole =
   | 'router'
   | 'executor'
+  | 'coding'
   | 'vision'
   | 'audio'
   | 'memoryExtract'
@@ -37,6 +38,8 @@ export interface ModelRoleDefinition {
 export const MODEL_ROLES: ModelRoleDefinition[] = [
   { id: 'router', label: '意图识别' },
   { id: 'executor', label: '工具执行' },
+  // 编程工具（OpenCode）用它写代码：默认与工具执行相同
+  { id: 'coding', label: '编程工具', follows: 'executor' },
   { id: 'vision', label: '识图' },
   { id: 'audio', label: '听声音' },
   { id: 'memoryExtract', label: '记忆提取' },

@@ -1,5 +1,5 @@
 import type { AgentHost, FilesHost } from '@/agent/host'
-import type { NamedFolder } from '@/files/api'
+import type { NamedFolder } from '@/files/types'
 import { resolveRootPath } from '@/files/paths'
 
 /** 测试中提供的宿主能力：每个命名空间只需要给出用到的方法 */

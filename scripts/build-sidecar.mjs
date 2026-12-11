@@ -3,12 +3,17 @@
 //   2. 生成 SEA 数据块
 //   3. 复制当前的 node 可执行文件，注入数据块 → src-tauri/binaries/agent-<目标平台>[.exe]
 // Tauri 打包时去掉文件名中的目标平台，放在应用的可执行文件旁边（见 src-tauri/src/sidecar.rs）
+//
+// 复制来的 node 可执行文件带着 Node.js 官方的签名，注入后就不成立了，注入前先去掉：
+// macOS 上用 codesign，注入后再做临时签名（ad-hoc）；Windows 上见 pe-signature.mjs。
+// 生成的文件没有签名，Tauri 打包时如果配置了签名证书，会连同应用一起签名（见 README）
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inject } from 'postject'
+import { removeSignature, signatureRange, updateChecksum } from './pe-signature.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'sidecar', 'dist')
@@ -46,7 +51,8 @@ run(process.execPath, ['--experimental-sea-config', seaConfig])
 mkdirSync(binaries, { recursive: true })
 const target = join(binaries, `agent-${targetTriple()}${isWindows ? '.exe' : ''}`)
 rmSync(target, { force: true })
-copyFileSync(process.execPath, target)
+if (isWindows) writeFileSync(target, removeSignature(readFileSync(process.execPath)))
+else copyFileSync(process.execPath, target)
 if (isMac) run('codesign', ['--remove-signature', target])
 
 console.log(`> postject ${target}`)
@@ -55,5 +61,11 @@ await inject(target, 'NODE_SEA_BLOB', readFileSync(blob), {
   ...(isMac ? { machoSegmentName: 'NODE_SEA' } : {}),
 })
 if (isMac) run('codesign', ['--sign', '-', target])
+if (isWindows) {
+  // postject 重排了节：确认没有留下签名的目录项，重新计算校验和
+  const output = readFileSync(target)
+  if (signatureRange(output)) throw new Error(`${target} 中还有签名的目录项，这样的文件不能签名`)
+  writeFileSync(target, updateChecksum(output))
+}
 
 console.log(`Agent 进程已生成：${target}`)
