@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use tauri::{
   menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
   tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-  AppHandle, Manager, State, WebviewWindow,
+  AppHandle, Manager, RunEvent, State, WebviewWindow,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -16,6 +16,7 @@ mod knowledge;
 mod memory;
 mod ocr;
 mod screen;
+mod sidecar;
 mod ui_elements;
 
 const MAIN_WINDOW: &str = "main";
@@ -147,6 +148,7 @@ pub fn run() {
     .plugin(tauri_plugin_opener::init())
     .manage(capture::CaptureState::default())
     .manage(ToggleShortcutState::default())
+    .manage(sidecar::SidecarState::default())
     .invoke_handler(tauri::generate_handler![
       set_toggle_shortcut,
       capture::set_capture_shortcut,
@@ -220,6 +222,7 @@ pub fn run() {
       files::files_reveal,
       files::open_url,
       memory::memory_database_path,
+      sidecar::agent_sidecar_status,
     ])
     .setup(|app| {
       if cfg!(debug_assertions) {
@@ -231,6 +234,8 @@ pub fn run() {
       }
 
       setup_tray(app.handle())?;
+      // Agent 进程（意图识别与工具执行）：尽早启动，界面第一次用到时通常已经就绪
+      sidecar::start(app.handle());
       screen::start_tracking();
       app.manage(memory::MemoryState::open(app.handle()));
       app.manage(knowledge::KnowledgeState::open(app.handle()));
@@ -242,6 +247,11 @@ pub fn run() {
       }
       Ok(())
     })
-    .run(tauri::generate_context!())
-    .expect("error while building tauri application");
+    .build(tauri::generate_context!())
+    .expect("error while building tauri application")
+    .run(|app, event| {
+      if let RunEvent::Exit = event {
+        sidecar::stop(app);
+      }
+    });
 }

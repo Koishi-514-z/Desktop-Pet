@@ -4,8 +4,11 @@ import { simulateReadableStream, tool } from 'ai'
 import { MockLanguageModelV3 } from 'ai/test'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { createFakeHost } from '@/agent/__tests__/fake-host'
 import { preloadedSkills, runAgent } from '@/agent'
 import { applyAgentEvent, createTrace } from '@/agent/trace'
+
+const host = createFakeHost()
 
 // 模型调用的参数与结果的类型（@ai-sdk/provider 不是项目的直接依赖，从模拟模型上取）
 type CallOptions = Parameters<MockLanguageModelV3['doGenerate']>[0]
@@ -145,7 +148,7 @@ describe('意图识别与按需加载技能', () => {
       call('ping', {}),
       text('完成'),
     ])
-    await runAgent({ model, messages, skills: [dynamicSkill] })
+    await runAgent({ host, model, messages, skills: [dynamicSkill] })
     expect(systemOf(calls[1]!)).toContain('调用过 ping：否')
     expect(systemOf(calls[2]!)).toContain('调用过 ping：是')
   })
@@ -159,7 +162,7 @@ describe('意图识别与按需加载技能', () => {
       text('写好了周报.docx'),
     ])
     const events: AgentEvent[] = []
-    const result = await runAgent({ model, messages, skills: [pictureSkill, documentSkill, unusedSkill], onEvent: (event) => events.push(event) })
+    const result = await runAgent({ host, model, messages, skills: [pictureSkill, documentSkill, unusedSkill], onEvent: (event) => events.push(event) })
 
     // 意图识别：要求拆出步骤、选出技能（这里的模型没有给出）
     const [router, first, second] = calls
@@ -192,7 +195,7 @@ describe('意图识别与按需加载技能', () => {
       text('读出了要求，写好了周报.docx'),
     ])
     const events: AgentEvent[] = []
-    const result = await runAgent({ model, messages, skills: [pictureSkill, documentSkill, unusedSkill], onEvent: (event) => events.push(event) })
+    const result = await runAgent({ host, model, messages, skills: [pictureSkill, documentSkill, unusedSkill], onEvent: (event) => events.push(event) })
 
     const first = calls[1]!
     // 两个技能都已加载（不存在的 id 被忽略），不用先调用 load_skills
@@ -235,6 +238,7 @@ describe('意图识别与按需加载技能', () => {
     const { model, calls } = scriptedModel([text('{"task": true, "reason": "翻译划词内容"}'), call('translate', {}), text('翻译好了')])
     const events: AgentEvent[] = []
     await runAgent({
+      host,
       model,
       messages: [{ role: 'user', content: '翻译一下\n\n【划词内容】\nhello' }],
       skills: [selectionSkill, documentSkill],
@@ -247,7 +251,7 @@ describe('意图识别与按需加载技能', () => {
   it('意图识别使用单独的小模型，执行仍然使用对话模型', async () => {
     const router = scriptedModel([text('{"task": true, "reason": "要写文档"}')])
     const main = scriptedModel([call('load_skills', { skillIds: ['document'], reason: '写文档' }), call('write_document', { title: '周报' }), text('好了')])
-    const result = await runAgent({ model: main.model, routerModel: router.model, messages, skills: [documentSkill] })
+    const result = await runAgent({ host, model: main.model, routerModel: router.model, messages, skills: [documentSkill] })
 
     expect(router.calls).toHaveLength(1)
     expect(main.calls).toHaveLength(3)
@@ -257,11 +261,11 @@ describe('意图识别与按需加载技能', () => {
 
   it('闲聊时不执行；执行模块判断不需要技能时也按普通对话处理', async () => {
     const chat = scriptedModel([text('{"task": false, "reason": "闲聊"}')])
-    expect(await runAgent({ model: chat.model, messages: [{ role: 'user', content: '你好呀' }], skills: [documentSkill] })).toBeNull()
+    expect(await runAgent({ host, model: chat.model, messages: [{ role: 'user', content: '你好呀' }], skills: [documentSkill] })).toBeNull()
     expect(chat.calls).toHaveLength(1)
 
     const unneeded = scriptedModel([text('{"task": true, "reason": "拿不准"}'), text('不需要技能')])
-    expect(await runAgent({ model: unneeded.model, messages: [{ role: 'user', content: '一加一等于几' }], skills: [documentSkill] })).toBeNull()
+    expect(await runAgent({ host, model: unneeded.model, messages: [{ role: 'user', content: '一加一等于几' }], skills: [documentSkill] })).toBeNull()
     expect(unneeded.calls).toHaveLength(2)
   })
 
@@ -269,7 +273,7 @@ describe('意图识别与按需加载技能', () => {
     const router = scriptedModel([new Error('模型不存在')])
     const main = scriptedModel([call('load_skills', { skillIds: ['document'], reason: '写文档' }), call('write_document', { title: '周报' }), text('好了')])
     const events: AgentEvent[] = []
-    const result = await runAgent({ model: main.model, routerModel: router.model, messages, skills: [documentSkill], onEvent: (event) => events.push(event) })
+    const result = await runAgent({ host, model: main.model, routerModel: router.model, messages, skills: [documentSkill], onEvent: (event) => events.push(event) })
 
     expect(result?.summary).toBe('好了')
     expect(events).toContainEqual({ type: 'routed', decision: { task: true, reason: '意图识别失败，交给执行模块判断' } })
@@ -282,7 +286,7 @@ describe('意图识别与按需加载技能', () => {
       text('好了'),
     ])
     const { executeSkills } = await import('@/agent/executor')
-    const result = await executeSkills({ model, messages: [{ role: 'user', content: '写周报' }], skills: [pictureSkill, documentSkill] }, [pictureSkill])
+    const result = await executeSkills({ host, model, messages: [{ role: 'user', content: '写周报' }], skills: [pictureSkill, documentSkill] }, [pictureSkill])
 
     // 第一次加载失败的原因（以及可以加载的技能）作为工具结果交给了模型
     const toolResult = JSON.stringify(calls[1]!.prompt)
@@ -294,7 +298,7 @@ describe('意图识别与按需加载技能', () => {
   it('所有技能都已加载时不提供 load_skills', async () => {
     const { model, calls } = scriptedModel([text('好了')])
     const { executeSkills } = await import('@/agent/executor')
-    await executeSkills({ model, messages: [{ role: 'user', content: '你好' }], skills: [pictureSkill] }, [pictureSkill])
+    await executeSkills({ host, model, messages: [{ role: 'user', content: '你好' }], skills: [pictureSkill] }, [pictureSkill])
     expect(toolsOf(calls[0]!)).toEqual(executorTools('read_picture'))
     expect(systemOf(calls[0]!)).not.toContain('可以加载的技能')
   })
@@ -319,6 +323,7 @@ describe('用户在输入框旁指定技能', () => {
     ])
     const events: AgentEvent[] = []
     const result = await runAgent({
+      host,
       model,
       messages,
       skills: [pictureSkill, documentSkill, unusedSkill],
@@ -349,21 +354,21 @@ describe('用户在输入框旁指定技能', () => {
       text('{"task": false, "reason": "闲聊"}'),
       text('消息里没有可以写成文档的内容，需要用户说明周报写什么'),
     ])
-    const result = await runAgent({ model, messages, skills: [documentSkill], requestedSkills: ['document'] })
+    const result = await runAgent({ host, model, messages, skills: [documentSkill], requestedSkills: ['document'] })
     expect(toolsOf(calls[1]!)).toEqual(executorTools('write_document'))
     expect(result).toMatchObject({ toolCalls: [], summary: '消息里没有可以写成文档的内容，需要用户说明周报写什么' })
   })
 
   it('意图识别出错时也加载指定的技能', async () => {
     const { model, calls } = scriptedModel([new Error('小模型的配置有误'), call('write_document', { title: '周报' }), text('写好了')])
-    const result = await runAgent({ model, messages, skills: [pictureSkill, documentSkill], requestedSkills: ['document'] })
+    const result = await runAgent({ host, model, messages, skills: [pictureSkill, documentSkill], requestedSkills: ['document'] })
     expect(toolsOf(calls[1]!)).toContain('write_document')
     expect(result?.toolCalls.map((item) => item.toolName)).toEqual(['write_document'])
   })
 
   it('指定的技能不可用（被禁用）时忽略，照常意图识别', async () => {
     const { model, calls } = scriptedModel([text('{"task": false, "reason": "闲聊"}')])
-    const result = await runAgent({ model, messages, skills: [pictureSkill], requestedSkills: ['document'] })
+    const result = await runAgent({ host, model, messages, skills: [pictureSkill], requestedSkills: ['document'] })
     expect(result).toBeNull()
     expect(userTextOf(calls[0]!)).not.toContain('用户指定的技能')
   })
@@ -389,7 +394,7 @@ describe('先计划，做完再验证', () => {
       text('写好了周报.docx，检查过内容'),
     ])
     const trace = createTrace()
-    const result = await runAgent({ model, messages, skills: [documentSkill], onEvent: (event) => applyAgentEvent(trace, event) })
+    const result = await runAgent({ host, model, messages, skills: [documentSkill], onEvent: (event) => applyAgentEvent(trace, event) })
 
     // 复杂任务：系统提示中要求先制定计划
     expect(systemOf(calls[1]!)).toContain('一定要先调用 update_plan 制定计划')
@@ -412,7 +417,7 @@ describe('先计划，做完再验证', () => {
       call('write_document', { title: '周报' }),
       text('好了'),
     ])
-    const result = await runAgent({ model, messages, skills: [documentSkill] })
+    const result = await runAgent({ host, model, messages, skills: [documentSkill] })
 
     const system = systemOf(calls[1]!)
     expect(system).not.toContain('一定要先调用 update_plan')
@@ -429,7 +434,7 @@ describe('先计划，做完再验证', () => {
       text('好了'),
     ])
     const { executeSkills } = await import('@/agent/executor')
-    const result = await executeSkills({ model, messages, skills: [documentSkill] }, [documentSkill])
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill])
 
     expect(JSON.stringify(calls[1]!.prompt)).toContain('started')
     expect(result.toolCalls).toEqual([])
@@ -443,7 +448,7 @@ describe('先计划，做完再验证', () => {
       text('写好了两份，还没检查'),
     ])
     const { executeSkills } = await import('@/agent/executor')
-    const result = await executeSkills({ model, messages, skills: [documentSkill] }, [documentSkill], 2)
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill], 2)
 
     const summary = systemOf(calls[2]!)
     expect(summary).toContain('# 执行计划（最新状态）\n1. [进行中] 写周报\n2. [未开始] 检查写好的文档')
@@ -470,6 +475,7 @@ describe('执行中途向用户提问', () => {
     ])
     const trace = createTrace()
     const result = await runAgent({
+      host,
       model,
       messages,
       skills: [documentSkill],
@@ -496,7 +502,7 @@ describe('执行中途向用户提问', () => {
   it('用户没有回答时，告诉模型不要再问，按默认做法继续或说明还缺少什么', async () => {
     const { model, calls } = scriptedModel([call('ask_user', question), text('用户没有回答，按默认标题写')])
     const { executeSkills } = await import('@/agent/executor')
-    await executeSkills({ model, messages, skills: [documentSkill], askUser: async () => null }, [documentSkill])
+    await executeSkills({ host, model, messages, skills: [documentSkill], askUser: async () => null }, [documentSkill])
 
     const prompt = JSON.stringify(calls[1]!.prompt)
     expect(prompt).toContain('"answered":false')
@@ -506,7 +512,7 @@ describe('执行中途向用户提问', () => {
   it('界面不支持提问时不提供 ask_user，提示中改为说明还缺少什么', async () => {
     const { model, calls } = scriptedModel([text('还缺少周报的标题')])
     const { executeSkills } = await import('@/agent/executor')
-    await executeSkills({ model, messages, skills: [documentSkill] }, [documentSkill])
+    await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill])
 
     expect(toolsOf(calls[0]!)).toEqual(executorTools('write_document'))
     expect(systemOf(calls[0]!)).toContain('直接说明还缺少什么信息')
@@ -533,6 +539,7 @@ describe('按图片中的要求继续完成', () => {
   function run(replies: Scripted[], events: AgentEvent[] = []) {
     const { model, calls } = scriptedModel(replies)
     const result = runAgent({
+      host,
       model,
       messages: [{ role: 'user', content: '（发送了 1 张图片）\n\n【附图：image-1】' }],
       skills: [imageSkill, documentSkill, unusedSkill],
@@ -612,7 +619,7 @@ describe('流式执行', () => {
     const statuses: string[] = []
     const { model } = scriptedModel([call('write_document', { title: '周'.repeat(300) }), text('好了')])
     const { executeSkills } = await import('@/agent/executor')
-    await executeSkills({ model, messages, skills: [documentSkill], setStatus: (status) => statuses.push(status) }, [documentSkill])
+    await executeSkills({ host, model, messages, skills: [documentSkill], setStatus: (status) => statuses.push(status) }, [documentSkill])
     expect(statuses).toContainEqual(expect.stringMatching(/^正在使用技能：Office 文档（正在编写，已写 3\d\d 字）$/))
     // 工具执行完，开始下一步时恢复为技能名称
     expect(statuses.at(-1)).toBe('正在使用技能：Office 文档')
@@ -627,7 +634,7 @@ describe('流式执行', () => {
       text('好了'),
     ])
     const { executeSkills } = await import('@/agent/executor')
-    const result = await executeSkills({ model, messages, skills: [pictureSkill, documentSkill] }, [pictureSkill])
+    const result = await executeSkills({ host, model, messages, skills: [pictureSkill, documentSkill] }, [pictureSkill])
 
     expect(systemOf(calls[1]!)).not.toContain('输出被截断')
     // 重试时带着之前的步骤（已经加载的技能仍然可用），并提醒精简
@@ -646,7 +653,7 @@ describe('流式执行', () => {
       truncated('write_document', '{"title": "还是很长'),
     ])
     const { executeSkills } = await import('@/agent/executor')
-    const result = await executeSkills({ model, messages, skills: [documentSkill] }, [documentSkill])
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill])
     expect(calls).toHaveLength(2)
     expect(result.error).toContain('长度上限')
   })
@@ -663,6 +670,7 @@ describe('流式执行', () => {
     ])
     const trace = createTrace()
     await runAgent({
+      host,
       model,
       messages: [{ role: 'user', content: '照图片做' }],
       skills: [pictureSkill, documentSkill],
@@ -697,7 +705,7 @@ describe('流式执行', () => {
     const { executeSkills } = await import('@/agent/executor')
     const trace = createTrace()
     const result = await executeSkills(
-      { model, messages, skills: [documentSkill], onEvent: (event) => applyAgentEvent(trace, event) },
+      { host, model, messages, skills: [documentSkill], onEvent: (event) => applyAgentEvent(trace, event) },
       [documentSkill],
       2,
     )
@@ -729,7 +737,7 @@ describe('流式执行', () => {
       ...Array.from({ length: rounds }, (_, i) => call('write_document', { title: `第 ${i + 1} 份` })),
       text('写好了 15 份'),
     ])
-    const result = await runAgent({ model, messages, skills: [documentSkill] })
+    const result = await runAgent({ host, model, messages, skills: [documentSkill] })
 
     expect(systemOf(calls[1]!)).toContain(`这次最多可以进行 ${COMPLEX_MAX_STEPS} 轮工具调用`)
     expect(writeDocument).toHaveBeenCalledTimes(rounds)
@@ -750,7 +758,7 @@ describe('流式执行', () => {
     }
     const { model, calls } = scriptedModel([call('read_big', {}), call('read_big', {}), call('read_big', {}), text('读完了')])
     const { executeSkills } = await import('@/agent/executor')
-    await executeSkills({ model, messages, skills: [bigSkill] }, [bigSkill])
+    await executeSkills({ host, model, messages, skills: [bigSkill] }, [bigSkill])
 
     const count = (options: CallOptions, value: string) => JSON.stringify(options.prompt).split(value).length - 1
     // 只有两轮的结果时，都在保护范围内，保持原样
@@ -765,7 +773,7 @@ describe('流式执行', () => {
   it('接口出错时报告真正的错误', async () => {
     const { model } = scriptedModel([new Error('401 Unauthorized')])
     const { executeSkills } = await import('@/agent/executor')
-    const result = await executeSkills({ model, messages, skills: [documentSkill] }, [documentSkill])
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill])
     expect(result.error).toBe('401 Unauthorized')
   })
 })

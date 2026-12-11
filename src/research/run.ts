@@ -1,7 +1,6 @@
 import type { LanguageModel, ModelMessage } from 'ai'
 import type { Evidence, Finding, Source } from '@/research/evidence'
-import type { WebPage } from '@/web/page'
-import type { WebSearchResponse } from '@/web/search'
+import type { WebPage, WebSearchResponse } from '@/web/types'
 import { generateText, stepCountIs, tool } from 'ai'
 import { z } from 'zod'
 import { compactToolMessages } from '@/agent/compact'

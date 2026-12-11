@@ -1,35 +1,14 @@
+import type { SearchProvider, SearchSettings, WebResult, WebSearchResponse } from '@/web/types'
 import { httpFetch } from '@/utils/http'
 
-/** 网页搜索服务 */
-export type SearchProvider = 'tavily' | 'brave' | 'searxng'
-
-export interface SearchSettings {
-  provider: SearchProvider | 'none'
-  tavilyKey: string
-  braveKey: string
-  /** 自建 SearXNG 实例的地址，如 http://localhost:8080（需要在实例中启用 JSON 格式） */
-  searxngUrl: string
-}
+// 类型在 web/types.ts 中（Agent 也要用到）
+export type { SearchProvider, SearchSettings, WebResult, WebSearchResponse } from '@/web/types'
 
 export const SEARCH_PROVIDERS: { id: SearchProvider, name: string, description: string }[] = [
   { id: 'tavily', name: 'Tavily', description: '为 AI 设计的搜索接口，结果附带网页摘要，每月有免费额度（tavily.com）' },
   { id: 'brave', name: 'Brave Search', description: '独立索引的搜索引擎接口，每月有免费额度（brave.com/search/api）' },
   { id: 'searxng', name: 'SearXNG', description: '自建的开源元搜索引擎，免费，需要在实例设置中启用 JSON 格式' },
 ]
-
-export interface WebResult {
-  title: string
-  url: string
-  snippet: string
-  /** 发布时间（如果搜索服务提供） */
-  publishedAt?: string
-}
-
-export interface WebSearchResponse {
-  results: WebResult[]
-  /** 搜索服务直接给出的简短回答（仅 Tavily） */
-  answer?: string
-}
 
 const SNIPPET_LENGTH = 600
 // 请求失败时，错误信息中附带的响应内容的长度

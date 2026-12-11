@@ -3,7 +3,6 @@ import type { Task, TaskRecurrence } from '@/tasks/model'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
-import { useTasksStore } from '@/stores/tasks'
 import { filterTasks, formatDue, isOverdue, parseDue, PRIORITY_LABELS, RECURRENCE_LABELS } from '@/tasks/model'
 
 export const TASKS_SKILL_ID = 'tasks'
@@ -76,8 +75,8 @@ export const tasksSkill: Skill = {
     create_task: tool({
       description: '创建待办任务',
       inputSchema: z.object({ title: z.string().min(1).describe('任务内容，简洁明确，如「交周报」'), ...taskFields }),
-      execute: async ({ title, notes, due, priority, tags, recurrence, remindAt, remindInMinutes }) => {
-        const task = useTasksStore().createTask({ title, notes, priority, tags, recurrence, ...dueInput(due), ...remindInput(remindAt, remindInMinutes) })
+      execute: async ({ title, notes, due, priority, tags, recurrence, remindAt, remindInMinutes }, options) => {
+        const task = await getSkillContext(options).host.tasks.create({ title, notes, priority, tags, recurrence, ...dueInput(due), ...remindInput(remindAt, remindInMinutes) })
         return { created: describe(task) }
       },
     }),
@@ -92,8 +91,8 @@ export const tasksSkill: Skill = {
         keyword: z.string().optional().describe('任务内容或备注中的关键词'),
         limit: z.number().int().min(1).max(50).optional(),
       }),
-      execute: async ({ status, range, tag, keyword, limit }) => {
-        const tasks = filterTasks(useTasksStore().tasks, { status, range, tag, keyword })
+      execute: async ({ status, range, tag, keyword, limit }, options) => {
+        const tasks = filterTasks(await getSkillContext(options).host.tasks.list(), { status, range, tag, keyword })
         return { count: tasks.length, tasks: tasks.slice(0, limit ?? 20).map(describe) }
       },
     }),
@@ -106,8 +105,8 @@ export const tasksSkill: Skill = {
         ...taskFields,
         recurrence: z.enum([...RECURRENCES, 'none']).optional().describe('重复规则，none 表示不再重复'),
       }),
-      execute: async ({ id, title, notes, due, priority, tags, recurrence, remindAt, remindInMinutes }) => {
-        const task = useTasksStore().updateTask(id, {
+      execute: async ({ id, title, notes, due, priority, tags, recurrence, remindAt, remindInMinutes }, options) => {
+        const task = await getSkillContext(options).host.tasks.update(id, {
           title,
           notes,
           priority,
@@ -123,9 +122,10 @@ export const tasksSkill: Skill = {
     complete_task: tool({
       description: '把任务标记为已完成（重复的任务会生成下一次）',
       inputSchema: z.object({ ids: z.array(z.string()).min(1).describe('任务 id') }),
-      execute: async ({ ids }) => {
-        const store = useTasksStore()
-        const results = ids.map((id) => store.completeTask(id))
+      execute: async ({ ids }, options) => {
+        const { tasks } = getSkillContext(options).host
+        const results = []
+        for (const id of ids) results.push(await tasks.complete(id))
         return {
           completed: results.map(({ task }) => task.title),
           next: results.flatMap(({ next }) => (next ? [describe(next)] : [])),
@@ -140,11 +140,11 @@ export const tasksSkill: Skill = {
         reason: z.string().min(1).describe('向用户说明为什么删除，一句话'),
       }),
       execute: async ({ ids, reason }, options) => {
-        const store = useTasksStore()
-        const tasks = store.tasks.filter((task) => ids.includes(task.id))
+        const context = getSkillContext(options)
+        const tasks = (await context.host.tasks.list()).filter((task) => ids.includes(task.id))
         if (tasks.length === 0) throw new Error('没有找到这些任务')
 
-        const allowed = await getSkillContext(options).requestPermission?.({
+        const allowed = await context.requestPermission?.({
           kind: TASKS_DELETE_PERMISSION,
           title: `删除 ${tasks.length} 个待办`,
           reason,
@@ -153,7 +153,7 @@ export const tasksSkill: Skill = {
         }) ?? false
         if (!allowed) return { deleted: 0, message: '用户拒绝了删除' }
 
-        return { deleted: store.deleteTasks(tasks.map((task) => task.id)).map((task) => task.title) }
+        return { deleted: (await context.host.tasks.delete(tasks.map((task) => task.id))).map((task) => task.title) }
       },
     }),
   },

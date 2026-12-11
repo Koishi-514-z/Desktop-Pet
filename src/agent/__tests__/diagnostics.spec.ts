@@ -1,24 +1,25 @@
 import type { ToolExecutionOptions } from 'ai'
-import { describe, expect, it, vi } from 'vitest'
-
-vi.mock('@/utils/diagnostics', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/utils/diagnostics')>(),
-  getSystemSnapshot: vi.fn(async () => ({
-    os: 'Windows 11', uptimeSeconds: 600, sampleSeconds: 1,
-    cpu: { name: 'CPU', physicalCores: 4, logicalCores: 8, usage: 20, frequencyMhz: 3000 },
-    memory: { total: 8 * 1024 ** 3, used: 4 * 1024 ** 3, available: 4 * 1024 ** 3, swapTotal: 0, swapUsed: 0 },
-    gpus: [], disks: [], network: [], battery: null, processCount: 3,
-    processes: [
-      { name: 'chrome', count: 12, pids: [10, 11], cpu: 5, memory: 2 * 1024 ** 3, gpuMemory: 0, gpuSharedMemory: 0, gpuUsage: 0, diskReadPerSec: 0, diskWritePerSec: 0 },
-      { name: 'chromedriver', count: 1, pids: [20], cpu: 0, memory: 50 * 1024 ** 2, gpuMemory: 0, gpuSharedMemory: 0, gpuUsage: 0, diskReadPerSec: 0, diskWritePerSec: 0 },
-    ],
-  })),
-}))
-
+import { describe, expect, it } from 'vitest'
+import { createFakeHost } from '@/agent/__tests__/fake-host'
 import { diagnosticsSkill } from '@/agent/skills/diagnostics'
 
+const host = createFakeHost({
+  diagnostics: {
+    snapshot: async () => ({
+      os: 'Windows 11', uptimeSeconds: 600, sampleSeconds: 1,
+      cpu: { name: 'CPU', physicalCores: 4, logicalCores: 8, usage: 20, frequencyMhz: 3000 },
+      memory: { total: 8 * 1024 ** 3, used: 4 * 1024 ** 3, available: 4 * 1024 ** 3, swapTotal: 0, swapUsed: 0 },
+      gpus: [], disks: [], network: [], battery: null, processCount: 3,
+      processes: [
+        { name: 'chrome', count: 12, pids: [10, 11], cpu: 5, memory: 2 * 1024 ** 3, gpuMemory: 0, gpuSharedMemory: 0, gpuUsage: 0, diskReadPerSec: 0, diskWritePerSec: 0 },
+        { name: 'chromedriver', count: 1, pids: [20], cpu: 0, memory: 50 * 1024 ** 2, gpuMemory: 0, gpuSharedMemory: 0, gpuUsage: 0, diskReadPerSec: 0, diskWritePerSec: 0 },
+      ],
+    }),
+  },
+})
+
 function run(name: keyof typeof diagnosticsSkill.tools, input: unknown) {
-  const options = { toolCallId: 'call', messages: [], experimental_context: { model: {}, visionModel: {}, setStatus: vi.fn() } } as unknown as ToolExecutionOptions
+  const options = { toolCallId: 'call', messages: [], experimental_context: { model: {}, visionModel: {}, host, setStatus: () => {} } } as unknown as ToolExecutionOptions
   return diagnosticsSkill.tools[name]!.execute!(input as never, options) as Promise<Record<string, unknown>>
 }
 

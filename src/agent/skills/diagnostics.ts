@@ -2,7 +2,7 @@ import type { Skill } from '@/agent/types'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
-import { describeProcess, getSystemSnapshot, summarizeSnapshot } from '@/utils/diagnostics'
+import { describeProcess, summarizeSnapshot } from '@/utils/diagnostics'
 
 export const DIAGNOSTICS_SKILL_ID = 'diagnostics'
 
@@ -29,8 +29,9 @@ export const diagnosticsSkill: Skill = {
       description: '采样约 1 秒，获取 CPU、GPU、内存、显存、磁盘、网络、电池的状态，以及各项资源占用最多的程序，并标出明显的异常',
       inputSchema: z.object({}),
       execute: async (_input, options) => {
-        getSkillContext(options).setStatus?.('正在检查系统状态…')
-        return summarizeSnapshot(await getSystemSnapshot())
+        const context = getSkillContext(options)
+        context.setStatus?.('正在检查系统状态…')
+        return summarizeSnapshot(await context.host.diagnostics.snapshot())
       },
     }),
 
@@ -40,8 +41,9 @@ export const diagnosticsSkill: Skill = {
         query: z.string().min(1).describe('程序名称中的文字，如「chrome」「WeChat」「Code」；不区分大小写'),
       }),
       execute: async ({ query }, options) => {
-        getSkillContext(options).setStatus?.(`正在查找「${query}」…`)
-        const { processes } = await getSystemSnapshot()
+        const context = getSkillContext(options)
+        context.setStatus?.(`正在查找「${query}」…`)
+        const { processes } = await context.host.diagnostics.snapshot()
         const q = query.trim().toLowerCase()
         const matched = processes
           .filter((group) => group.name.toLowerCase().includes(q))

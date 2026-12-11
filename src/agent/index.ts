@@ -6,9 +6,10 @@ import { routeImageRequest, routeIntent, withRequestedSkills } from '@/agent/rou
 import { IMAGE_SKILL_ID, parseImageIds } from '@/agent/skills/image'
 import { QUOTE_MARKER, SELECTION_SKILL_ID } from '@/agent/skills/selection'
 import { errorMessage, messageText } from '@/agent/utils'
-import { AUDIO_SKILL_ID, parseAudioIds } from '@/utils/audios'
-import { OFFICE_SKILL_ID, parseDocumentIds } from '@/utils/documents'
+import { AUDIO_SKILL_ID, parseAudioIds } from '@/utils/audio-markers'
+import { OFFICE_SKILL_ID, parseDocumentIds } from '@/utils/document-markers'
 
+export type * from '@/agent/host'
 export type * from '@/agent/types'
 export { getSkillContext } from '@/agent/context'
 export { buildAgentContextPrompt, buildEventMessage } from '@/agent/prompts'

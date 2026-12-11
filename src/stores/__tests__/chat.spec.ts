@@ -42,6 +42,8 @@ vi.mock('@/composables/storage', async () => {
 vi.mock('@/utils/llm', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/utils/llm')>(),
   resolveLanguageModel: (provider: { id: string }, modelId?: string) => mocks.resolveModel?.(provider.id, modelId ?? '') ?? mocks.model,
+  // Agent 拿到的是模型的连接信息，（不在桌面应用中时）在界面中运行时再创建模型
+  languageModelOf: (spec: { providerId: string, modelId: string }) => mocks.resolveModel?.(spec.providerId, spec.modelId) ?? mocks.model,
 }))
 vi.mock('@/agent', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/agent')>(),

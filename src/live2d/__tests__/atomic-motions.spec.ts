@@ -6,13 +6,11 @@ import {
   type AtomicMotionParameterReader,
   type AtomicMotionPlayer,
   atomicMotionGroups,
-  combine,
   createAtomicMotionPlayer,
-  type Curve,
   dip,
   keyframes,
-  type SetTrack,
-  type TrackContext,
+  timeline,
+  wave,
 } from '@/live2d/atomic-motions'
 import { easeFastSlow, lerp } from '@/utils/math'
 
@@ -85,67 +83,69 @@ describe('轨迹工具', () => {
   })
 })
 
-describe('组合动作', () => {
-  const context = (side: 1 | -1 = 1): TrackContext => ({ side, elapsed: 0, random: [], max: (_, fallback) => fallback })
-  const value = (curve: Curve | undefined, p: number, side: 1 | -1 = 1) => curve!(p, context(side))
+describe('综合动作', () => {
+  const compounds = allNames.filter((name) => ATOMIC_MOTIONS[name].category === 'compound')
 
-  it('时长默认到最后一个动作做完；每个动作晚 delay 开始，按自己的时长做完后停在最后的姿态', () => {
-    const motion = combine({ label: '测试', hold: 500, recovery: 700 }, [
-      { motion: ATOMIC_MOTIONS.head_tilt },
-      { motion: ATOMIC_MOTIONS.head_lower, delay: 400 },
-    ])
-    // head_tilt 500 毫秒，head_lower 600 毫秒、晚 400 毫秒开始
-    expect(motion).toMatchObject({ category: 'compound', duration: 1000, hold: 500, recovery: 700 })
-    const lowerAt = (time: number) => value(motion.tracks.ParamAngleY as Curve, time / 1000)
-    const tiltAt = (time: number) => value(motion.tracks.ParamAngleZ as Curve, time / 1000, -1)
-    expect(lowerAt(400)).toBe(0)
-    expect(lowerAt(700)).toBeCloseTo(value(ATOMIC_MOTIONS.head_lower.tracks.ParamAngleY as Curve, 0.5), 6)
-    expect(lowerAt(1000)).toBeCloseTo(-18, 6)
-    // head_tilt 在 500 毫秒做完，之后停在歪头的姿态
-    expect(tiltAt(250)).toBeCloseTo(value(ATOMIC_MOTIONS.head_tilt.tracks.ParamAngleZ as Curve, 0.5, -1), 6)
-    expect(tiltAt(800)).toBeCloseTo(15, 6)
+  it('timeline 按毫秒写关键帧，换算成进度；最后一帧之后保持最后的值', () => {
+    const curve = timeline(1000, [[0, 0], [200, 1], [600, -1]])
+    expect(curve(0.2)).toBeCloseTo(1, 6)
+    expect(curve(0.6)).toBeCloseTo(-1, 6)
+    expect(curve(0.9)).toBeCloseTo(-1, 6)
+    // 与按进度写的关键帧相同
+    expect(curve(0.4)).toBeCloseTo(keyframes([[0, 0], [0.2, 1], [0.6, -1]])(0.4), 6)
   })
 
-  it('同一个参数的偏移量相加；在任一动作中是主要参数的，在组合动作中也是主要参数', () => {
-    const motion = combine({ label: '测试', recovery: 500 }, [
-      { motion: ATOMIC_MOTIONS.head_lower },
-      { motion: ATOMIC_MOTIONS.smile },
-    ])
-    // ParamAngleY：低头（主要）-18 + 微笑（辅助）+2
-    expect(value(motion.tracks.ParamAngleY as Curve, 1)).toBeCloseTo(-16, 6)
-    expect(Object.keys(motion.tracks).sort()).toEqual(['ParamAngleY', 'ParamMouthForm'])
-    // 只在辅助参数中出现的仍是辅助参数
-    expect(value(motion.accents!.ParamBodyAngleY, 1)).toBeCloseTo(-3, 6)
-    expect(value(motion.accents!.ParamMouthOpenY, 1)).toBeCloseTo(0.15, 6)
+  it('wave 从 0 开始、渐入后按周期摆动', () => {
+    const curve = wave(2, 1000, 0, 400)
+    const context = { side: 1 as const, elapsed: 0, random: [], max: (_: string, fallback: number) => fallback }
+    expect(curve(0, context)).toBe(0)
+    expect(curve(1250, context)).toBeCloseTo(2, 6)
+    expect(curve(1750, context)).toBeCloseTo(-2, 6)
   })
 
-  it('强度缩放偏移量与覆盖轨迹的权重（目标值不变）；mirror 的动作方向相反', () => {
-    const motion = combine({ label: '测试', recovery: 500 }, [
-      { motion: ATOMIC_MOTIONS.head_turn, intensity: 0.5 },
-      { motion: ATOMIC_MOTIONS.look_away, intensity: 0.5, mirror: true },
-    ])
-    expect(value(motion.tracks.ParamAngleX as Curve, 1)).toBeCloseTo(12.5 - 6, 6)
-    const gaze = motion.tracks.ParamEyeBallX as SetTrack
-    expect(value(gaze.set, 1)).toBeCloseTo(-0.8, 6)
-    expect(value(gaze.weight, 1)).toBeCloseTo(0.5, 6)
-    // 覆盖轨迹所在的参数上的叠加量（转头时眼睛先到位）放进辅助参数，先覆盖再叠加
-    expect(value(motion.accents!.ParamEyeBallX, 1)).toBeCloseTo(0.25, 6)
+  it('每个综合动作都直接控制参数（不再由原子动作拼接），并以 ParamAngleY 为主要参数', () => {
+    expect(compounds.length).toBeGreaterThanOrEqual(30)
+    expect(compounds.filter((name) => !ATOMIC_MOTIONS[name].tracks.ParamAngleY)).toEqual([])
+    // 用到的参数都是主要参数，没有辅助参数
+    expect(compounds.filter((name) => ATOMIC_MOTIONS[name].accents)).toEqual([])
   })
 
-  it('同一个参数有两条覆盖轨迹时报错', () => {
-    expect(() => combine({ label: '测试', recovery: 500 }, [
-      { motion: ATOMIC_MOTIONS.close_eyes },
-      { motion: ATOMIC_MOTIONS.widen_eyes },
-    ])).toThrow('ParamEyeLOpen')
-  })
-
-  it('播放组合动作会打断用到相同主要参数的动作', () => {
+  it('新的综合动作接替正在做的综合动作；之后的头部动作也会打断它', () => {
     const player = createAtomicMotionPlayer()
-    player.play('smile')
-    player.update(0, reader)
     player.play('happy_nod')
-    expect(player.isPlaying('smile')).toBe(false)
-    expect(player.isPlaying('happy_nod')).toBe(true)
+    player.update(0, reader)
+    player.play('shy')
+    expect(player.isPlaying('happy_nod')).toBe(false)
+    expect(player.isPlaying('shy')).toBe(true)
+    player.update(100, reader)
+    player.play('nod')
+    expect(player.isPlaying('shy')).toBe(false)
+  })
+
+  it('综合动作会打断还没做完的、用到相同部位的动作（如嘴角下垂），表情不会被抵消', () => {
+    const player = createAtomicMotionPlayer()
+    player.play('frown')
+    player.update(0, reader)
+    player.play('laugh')
+    expect(player.isPlaying('frown')).toBe(false)
+  })
+
+  it('保持阶段仍有轻微的摆动，一直保持时也不会僵住；停止后平滑恢复', () => {
+    const player = createAtomicMotionPlayer()
+    const { duration } = ATOMIC_MOTIONS.think
+    player.play('think', { direction: 'right', hold: Infinity })
+    const frames = sample(player, 0, duration + 6000, 10)
+    const holding = frames.slice(duration / 10 + 100).map((values) => values.ParamAngleZ!)
+    // 保持阶段的头部倾斜在变化，幅度不大
+    expect(Math.max(...holding) - Math.min(...holding)).toBeGreaterThan(2)
+    expect(Math.max(...holding.map(Math.abs))).toBeLessThan(20)
+    expect(player.isPlaying('think')).toBe(true)
+
+    player.stop('think')
+    const recovering = sample(player, duration + 6010, duration + 6010 + ATOMIC_MOTIONS.think.recovery + 20, 2)
+    const tilt = recovering.map((values) => values.ParamAngleZ ?? 0)
+    for (let i = 1; i < tilt.length; i++) expect(Math.abs(tilt[i]! - tilt[i - 1]!)).toBeLessThan(0.2)
+    expect(recovering.at(-1)!.ParamAngleZ ?? 0).toBeCloseTo(0, 6)
   })
 })
 

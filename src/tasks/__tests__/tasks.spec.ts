@@ -3,8 +3,10 @@ import type { Task } from '@/tasks/model'
 import { MockLanguageModelV3 } from 'ai/test'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createFakeHost } from '@/agent/__tests__/fake-host'
 import { runAgent } from '@/agent'
 import { tasksSkill } from '@/agent/skills/tasks'
+import { tasksHost } from '@/host/data'
 import { useRemindersStore } from '@/stores/reminders'
 import { useTasksStore } from '@/stores/tasks'
 import { filterTasks, formatDue, isOverdue, nextOccurrence, parseDue, sortTasks } from '@/tasks/model'
@@ -150,11 +152,15 @@ describe('待办技能', () => {
     vi.useRealTimers()
   })
 
+  // 技能通过界面中的宿主使用待办 store
+  const host = createFakeHost({ tasks: tasksHost })
+
   function call(toolName: string, input: unknown, requestPermission?: (request: PermissionRequest) => Promise<boolean>) {
     return runAgent({
       model: new MockLanguageModelV3(),
       messages: [{ role: 'user', content: '待办' }],
       skills: [tasksSkill],
+      host,
       directCall: { skillId: 'tasks', toolName, input },
       requestPermission,
     })

@@ -1,17 +1,17 @@
+import type { ScriptsHost } from '@/agent/host'
 import type { PermissionRequest } from '@/agent/types'
 import type { RunCodeRequest, RunScriptRequest, ScriptResult } from '@/files/api'
 import { MockLanguageModelV3 } from 'ai/test'
-import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createFakeHost, rootsHost } from '@/agent/__tests__/fake-host'
 import { runAgent } from '@/agent'
 import { clip, describeResult, scriptsSkill } from '@/agent/skills/scripts'
-import { useToolsStore } from '@/stores/tools'
 
 const DESKTOP = 'C:\\Users\\me\\Desktop'
 const SCRIPT = `${DESKTOP}\\hi.py`
 
-// 模拟 Rust 端的脚本命令
-const api = vi.hoisted(() => ({
+// 模拟宿主中运行脚本的命令（Rust 端）
+const api = {
   inspectError: null as string | null,
   runs: [] as RunScriptRequest[],
   codeRuns: [] as RunCodeRequest[],
@@ -19,7 +19,7 @@ const api = vi.hoisted(() => ({
   /** 运行脚本时调用，可以在这里模拟用户中途停止 */
   onRun: null as (() => void) | null,
   finish: null as ((result: ScriptResult) => void) | null,
-}))
+}
 
 const RESULT: ScriptResult = {
   command: `python "${SCRIPT}" "a b"`,
@@ -34,56 +34,58 @@ const RESULT: ScriptResult = {
   note: null,
 }
 
-vi.mock('@/files/api', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/files/api')>()),
-  filesAvailable: true,
-  inspectScript: async (_roots: string[], request: RunScriptRequest) => {
-    if (api.inspectError) throw new Error(api.inspectError)
-    return {
-      path: request.path,
-      name: 'hi.py',
-      kind: 'Python 脚本',
-      command: `python "${request.path}" "a b"`,
-      workingDir: DESKTOP,
+const record = vi.fn<ScriptsHost['record']>()
+
+const host = createFakeHost({
+  files: rootsHost([{ name: '桌面', path: DESKTOP }]),
+  scripts: {
+    inspectScript: async (request) => {
+      if (api.inspectError) throw new Error(api.inspectError)
+      return {
+        path: request.path,
+        name: 'hi.py',
+        kind: 'Python 脚本',
+        command: `python "${request.path}" "a b"`,
+        workingDir: DESKTOP,
+        timeoutSeconds: request.timeoutSeconds ?? 60,
+        preview: 'import sys\nprint("你好")',
+        lines: 2,
+        previewTruncated: false,
+      }
+    },
+    runScript: (request) => new Promise<ScriptResult>((resolve) => {
+      api.runs.push(request)
+      api.finish = resolve
+      if (api.onRun) api.onRun()
+      else resolve(RESULT)
+    }),
+    inspectCode: async (request) => ({
+      path: '',
+      name: 'Python 代码',
+      kind: 'Python 代码',
+      command: 'python - --verbose',
+      workingDir: request.workingDir ?? DESKTOP,
       timeoutSeconds: request.timeoutSeconds ?? 60,
-      preview: 'import sys\nprint("你好")',
-      lines: 2,
+      preview: request.code,
+      lines: request.code.split('\n').length,
       previewTruncated: false,
-    }
+    }),
+    runCode: async (request) => {
+      api.codeRuns.push(request)
+      return { ...RESULT, command: 'python - --verbose', stdout: '共 3 个文件\n' }
+    },
+    cancel: async (runId) => {
+      api.cancelled.push(runId)
+      api.finish?.({ ...RESULT, exitCode: null, cancelled: true })
+      return true
+    },
+    record,
   },
-  runScript: (_roots: string[], request: RunScriptRequest) => new Promise<ScriptResult>((resolve) => {
-    api.runs.push(request)
-    api.finish = resolve
-    if (api.onRun) api.onRun()
-    else resolve(RESULT)
-  }),
-  inspectCode: async (_roots: string[], request: RunCodeRequest) => ({
-    path: '',
-    name: 'Python 代码',
-    kind: 'Python 代码',
-    command: 'python - --verbose',
-    workingDir: request.workingDir ?? DESKTOP,
-    timeoutSeconds: request.timeoutSeconds ?? 60,
-    preview: request.code,
-    lines: request.code.split('\n').length,
-    previewTruncated: false,
-  }),
-  runCode: async (_roots: string[], request: RunCodeRequest) => {
-    api.codeRuns.push(request)
-    return { ...RESULT, command: 'python - --verbose', stdout: '共 3 个文件\n' }
-  },
-  cancelScript: async (runId: string) => {
-    api.cancelled.push(runId)
-    api.finish?.({ ...RESULT, exitCode: null, cancelled: true })
-    return true
-  },
-}))
+})
 
 beforeEach(() => {
   Object.assign(api, { inspectError: null, runs: [], codeRuns: [], cancelled: [], onRun: null, finish: null })
-  localStorage.clear()
-  setActivePinia(createPinia())
-  useToolsStore().fileRoots = [{ name: '桌面', path: DESKTOP }]
+  record.mockClear()
 })
 
 function call(input: unknown, requestPermission?: (request: PermissionRequest) => Promise<boolean>, abortSignal?: AbortSignal, toolName = 'run_script') {
@@ -91,6 +93,7 @@ function call(input: unknown, requestPermission?: (request: PermissionRequest) =
     model: new MockLanguageModelV3(),
     messages: [{ role: 'user', content: '运行一下桌面上的 hi.py' }],
     skills: [scriptsSkill],
+    host,
     directCall: { skillId: 'scripts', toolName, input },
     requestPermission,
     abortSignal,
@@ -114,14 +117,15 @@ describe('运行脚本技能', () => {
     expect(res?.toolCalls[0]?.output).toMatchObject({ ran: true, exitCode: 0, summary: '运行成功（用时 1.2 秒）', stdout: '你好\n' })
     expect(res?.displays[0]).toMatchObject({ title: '运行脚本：hi.py', format: 'code' })
     expect(res?.displays[0]?.content).toContain('【输出】\n你好')
-    expect(useToolsStore().scriptHistory[0]).toMatchObject({ name: 'hi.py', args: ['a b'], exitCode: 0 })
+    // 记录运行过的脚本，显示在设置中
+    expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'hi.py' }), ['a b'], expect.objectContaining({ exitCode: 0 }))
   })
 
   it('用户不同意时不运行', async () => {
     const res = await call({ path: '桌面/hi.py', reason: '测试' }, async () => false)
     expect(api.runs).toEqual([])
     expect(res?.toolCalls[0]?.output).toMatchObject({ ran: false })
-    expect(useToolsStore().scriptHistory).toEqual([])
+    expect(record).not.toHaveBeenCalled()
   })
 
   it('检查不通过时直接报错，不请求同意', async () => {
@@ -159,7 +163,7 @@ describe('直接运行代码', () => {
 
     expect(res?.toolCalls[0]?.output).toMatchObject({ ran: true, exitCode: 0, stdout: '共 3 个文件\n' })
     expect(res?.displays[0]).toMatchObject({ title: '运行 Python 代码', format: 'code' })
-    expect(useToolsStore().scriptHistory[0]).toMatchObject({ name: 'Python 代码', args: ['--verbose'] })
+    expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Python 代码' }), ['--verbose'], expect.objectContaining({ exitCode: 0 }))
   })
 
   it('用户不同意时不运行', async () => {

@@ -9,7 +9,8 @@
  *
  * 一次播放分三段：
  * 1. 动作本身（duration）：按轨迹插值
- * 2. 保持（hold）：停在最后的姿态。歪头、闭眼这类「摆姿势」的动作靠它停留一会儿，其余动作为 0
+ * 2. 保持（hold）：停在最后的姿态。歪头、闭眼这类「摆姿势」的动作靠它停留一会儿，其余动作为 0。
+ *    定义了保持阶段的微动（sustain）的动作，期间再叠加上轻微的摆动，不会僵住
  * 3. 恢复（recovery）：从最后的姿态插值回空闲状态。中途被打断时从当前姿态开始恢复
  *
  * 多个动作可以同时播放（如一边点头一边微笑）；新动作只会打断用到相同主要参数的动作，辅助参数不算
@@ -191,6 +192,11 @@ export function createAtomicMotionPlayer() {
     }
     for (const [id, accent] of Object.entries(definition.accents ?? {})) {
       addTo(frame, id, accent(progress, context) * intensity * fadeIn)
+    }
+    // 保持阶段的微动：从保持开始时的 0 渐入
+    const holding = elapsed - duration
+    if (holding > 0 && definition.sustain) {
+      for (const [id, curve] of Object.entries(definition.sustain)) addTo(frame, id, curve(holding, context) * intensity)
     }
     return frame
   }

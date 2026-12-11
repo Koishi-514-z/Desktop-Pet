@@ -1,22 +1,21 @@
 import type { PermissionRequest } from '@/agent/types'
 import type { ModelMessage } from 'ai'
-import type { FileContent, PdfOutput, PdfOutputPlan, PdfPrintRequest, QualityIssue, RunCodeRequest, ScriptResult, TargetChange, TargetInfo } from '@/files/api'
-import type { StoredDocument } from '@/utils/documents'
+import type { OfficeSupport, PdfOutput, PdfOutputPlan, PdfPrintRequest, QualityIssue, RunCodeRequest, ScriptResult, TargetChange, TargetInfo } from '@/files/api'
+import type { ExtractedText } from '@/utils/documents'
 import { MockLanguageModelV3 } from 'ai/test'
-import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createFakeHost, rootsHost } from '@/agent/__tests__/fake-host'
 import { runAgent } from '@/agent'
 import { collectTools } from '@/agent/executor'
 import { filesSkill } from '@/agent/skills/files'
 import { EXTRACT_MODEL_CHARS, formatPages, MAX_AUTO_FIX_ROUNDS, neededExamples, officeSkill, previousChecks, pythonExampleFor } from '@/agent/skills/office'
-import { useToolsStore } from '@/stores/tools'
 
 const DESKTOP = 'C:\\Users\\me\\Desktop'
 const XLSX = `${DESKTOP}\\销售.xlsx`
 const PDF = `${DESKTOP}\\销售.pdf`
 
-// 模拟 Rust 端的命令，按调用顺序记录
-const api = vi.hoisted(() => ({
+// 模拟宿主（Rust 端的命令），按调用顺序记录
+const api = {
   calls: [] as string[],
   checkError: null as string | null,
   runError: null as string | null,
@@ -27,21 +26,16 @@ const api = vi.hoisted(() => ({
   composes: [] as PdfOutput[][],
   plans: [] as PdfOutputPlan[],
   planError: null as string | null,
-  documents: new Map<string, StoredDocument>(),
+  /** 对话中发送的文档 */
+  documents: new Map<string, { name: string, size: number, extracted?: ExtractedText }>(),
   extracted: [] as { name: string, size: number }[],
   extractContent: '',
   quality: new Map<string, QualityIssue[]>(),
   exitCode: 0 as number | null,
-}))
-
-vi.mock('@/utils/documents', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/utils/documents')>()),
-  loadDocument: async (id: string) => api.documents.get(id),
-  saveExtracted: async (id: string, extracted: StoredDocument['extracted']) => {
-    const document = api.documents.get(id)
-    if (document) api.documents.set(id, { ...document, extracted })
-  },
-}))
+  support: null as OfficeSupport | null,
+  /** 记录下来以便撤销的改动 */
+  recorded: [] as { description: string, change: TargetChange }[],
+}
 
 const RESULT: ScriptResult = {
   command: 'powershell -EncodedCommand （编码后的代码）',
@@ -56,77 +50,93 @@ const RESULT: ScriptResult = {
   note: null,
 }
 
-vi.mock('@/files/api', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/files/api')>()),
-  filesAvailable: true,
-  checkTargets: async () => {
-    api.calls.push('check')
-    if (api.checkError) throw new Error(api.checkError)
-    return api.targets
+const host = createFakeHost({
+  files: {
+    ...rootsHost([{ name: '桌面', path: DESKTOP }]),
+    checkTargets: async () => {
+      api.calls.push('check')
+      if (api.checkError) throw new Error(api.checkError)
+      return api.targets
+    },
+    snapshotTargets: async (paths) => {
+      api.calls.push('snapshot')
+      return paths.map((path) => ({ path, backupId: path === XLSX ? 'b1' : null, beforeHash: path === XLSX ? 'h0' : null }))
+    },
+    settleTargets: async () => {
+      api.calls.push('settle')
+      return api.changes
+    },
+    recordChange: (description, change) => {
+      api.recorded.push({ description, change })
+    },
+    read: async (path) => {
+      api.calls.push(`read ${path.split('\\').pop()}`)
+      return { path, name: '', size: 0, content: `「${path.split('\\').pop()}」的内容`, truncated: false, totalChars: 10, format: 'text', encoding: null }
+    },
   },
-  inspectCode: async (_roots: string[], request: RunCodeRequest) => {
-    api.calls.push('inspect')
-    return {
-      path: '',
-      name: 'PowerShell 代码',
-      kind: 'PowerShell 代码',
-      command: RESULT.command,
-      workingDir: request.workingDir ?? DESKTOP,
-      timeoutSeconds: request.timeoutSeconds ?? 60,
-      preview: request.code,
-      lines: request.code.split('\n').length,
-      previewTruncated: false,
-    }
+  scripts: {
+    inspectCode: async (request) => {
+      api.calls.push('inspect')
+      return {
+        path: '',
+        name: 'PowerShell 代码',
+        kind: 'PowerShell 代码',
+        command: RESULT.command,
+        workingDir: request.workingDir ?? DESKTOP,
+        timeoutSeconds: request.timeoutSeconds ?? 60,
+        preview: request.code,
+        lines: request.code.split('\n').length,
+        previewTruncated: false,
+      }
+    },
+    runCode: async (request) => {
+      api.calls.push('run')
+      api.runs.push(request)
+      if (api.runError) throw new Error(api.runError)
+      return { ...RESULT, exitCode: api.exitCode }
+    },
+    record: () => {},
   },
-  snapshotTargets: async (_roots: string[], paths: string[]) => {
-    api.calls.push('snapshot')
-    return paths.map((path) => ({ path, backupId: path === XLSX ? 'b1' : null, beforeHash: path === XLSX ? 'h0' : null }))
+  office: {
+    support: () => api.support,
+    check: async (path) => {
+      api.calls.push(`check-quality ${path.split('\\').pop()}`)
+      return api.quality.get(path) ?? []
+    },
+    printHtmlToPdf: async (request) => {
+      api.calls.push('print')
+      api.prints.push(request)
+      return { path: request.path, pages: 2, size: 30_720, browser: 'Microsoft Edge', durationMs: 1200, cancelled: false, timedOut: false }
+    },
+    planPdfCompose: async () => {
+      api.calls.push('plan')
+      if (api.planError) throw new Error(api.planError)
+      return api.plans
+    },
+    composePdf: async (outputs) => {
+      api.calls.push('compose')
+      api.composes.push(outputs)
+      return api.plans.map((plan) => ({ path: plan.path, pages: plan.pages, size: 2048 }))
+    },
   },
-  runCode: async (_roots: string[], request: RunCodeRequest) => {
-    api.calls.push('run')
-    api.runs.push(request)
-    if (api.runError) throw new Error(api.runError)
-    return { ...RESULT, exitCode: api.exitCode }
+  // 对话中发送的文件：交给 Rust 端提取内容，保存结果
+  documents: {
+    get: async (id) => api.documents.get(id),
+    extract: async (id) => {
+      const document = api.documents.get(id)!
+      api.calls.push('extract')
+      api.extracted.push({ name: document.name, size: document.size })
+      const extracted = { content: api.extractContent, format: 'docx', totalChars: api.extractContent.length }
+      api.documents.set(id, { ...document, extracted })
+      return extracted
+    },
   },
-  settleTargets: async () => {
-    api.calls.push('settle')
-    return api.changes
-  },
-  printHtmlToPdf: async (_roots: string[], request: PdfPrintRequest) => {
-    api.calls.push('print')
-    api.prints.push(request)
-    return { path: request.path, pages: 2, size: 30_720, browser: 'Microsoft Edge', durationMs: 1200, cancelled: false, timedOut: false }
-  },
-  planPdfCompose: async () => {
-    api.calls.push('plan')
-    if (api.planError) throw new Error(api.planError)
-    return api.plans
-  },
-  composePdf: async (_roots: string[], outputs: PdfOutput[]) => {
-    api.calls.push('compose')
-    api.composes.push(outputs)
-    return api.plans.map((plan) => ({ path: plan.path, pages: plan.pages, size: 2048 }))
-  },
-  checkOfficeFile: async (_roots: string[], path: string) => {
-    api.calls.push(`check-quality ${path.split('\\').pop()}`)
-    return api.quality.get(path) ?? []
-  },
-  extractFileText: async (name: string, data: ArrayBuffer): Promise<FileContent> => {
-    api.calls.push('extract')
-    api.extracted.push({ name, size: data.byteLength })
-    const content = api.extractContent
-    return { path: '', name, size: data.byteLength, content, truncated: false, totalChars: content.length, format: 'docx', encoding: null }
-  },
-  readFile: async (_roots: string[], path: string) => {
-    api.calls.push(`read ${path.split('\\').pop()}`)
-    return { path, name: '', size: 0, content: `「${path.split('\\').pop()}」的内容`, truncated: false, totalChars: 10, format: 'text', encoding: null }
-  },
-}))
+})
 
 /** 用户提出这个请求时 Office 技能的使用说明 */
 function instructionsFor(request: string): string {
   const instructions = officeSkill.instructions
-  return typeof instructions === 'function' ? instructions({ messages: [{ role: 'user', content: request }] }) : instructions
+  return typeof instructions === 'function' ? instructions({ messages: [{ role: 'user', content: request }], host }) : instructions
 }
 
 const CODE = '$excel = New-Object -ComObject Excel.Application\nWrite-Output "已保存"'
@@ -151,10 +161,9 @@ beforeEach(() => {
     exitCode: 0,
     extracted: [],
     extractContent: '# 合同\n| 甲方 | 乙方 |\n| --- | --- |\n| A | B |\n\n【批注】\n[批注1] 张三：核对金额',
+    support: null,
+    recorded: [],
   })
-  localStorage.clear()
-  setActivePinia(createPinia())
-  useToolsStore().fileRoots = [{ name: '桌面', path: DESKTOP }]
 })
 
 function call(input: Record<string, unknown>, requestPermission?: (request: PermissionRequest) => Promise<boolean>) {
@@ -162,6 +171,7 @@ function call(input: Record<string, unknown>, requestPermission?: (request: Perm
     model: new MockLanguageModelV3(),
     messages: [{ role: 'user', content: '把销售表的表头加粗，再导出 PDF' }],
     skills: [officeSkill],
+    host,
     directCall: { skillId: 'office', toolName: 'run_office_script', input: { language: 'powershell', code: CODE, files: ['桌面/销售.xlsx', '桌面/销售.pdf'], reason: '加粗表头并导出 PDF', ...input } },
     requestPermission,
   })
@@ -185,9 +195,9 @@ describe('Office 文档技能', () => {
     expect(requests[0]!.target).toContain(CODE)
     expect(api.runs[0]).toMatchObject({ language: 'powershell', code: CODE, workingDir: DESKTOP, timeoutSeconds: 180, cleanupOffice: true })
 
-    const history = useToolsStore().fileHistory
-    expect(history.map((item) => item.description)).toEqual(['新建「销售.pdf」（Office 文档）', '已修改「销售.xlsx」（Office 文档）'])
-    expect(history[1]!.write).toEqual({ path: XLSX, created: false, deleted: false, backupId: 'b1', afterHash: 'h1' })
+    // 记录改动，以便在设置中撤销
+    expect(api.recorded.map((item) => item.description)).toEqual(['已修改「销售.xlsx」（Office 文档）', '新建「销售.pdf」（Office 文档）'])
+    expect(api.recorded[0]!.change).toMatchObject({ path: XLSX, created: false, deleted: false, backupId: 'b1', afterHash: 'h1' })
 
     expect(res?.toolCalls[0]?.output).toMatchObject({
       ran: true,
@@ -220,7 +230,7 @@ describe('Office 文档技能', () => {
     const res = await call({}, async () => true)
     expect(res?.toolCalls[0]?.error).toContain('无法启动脚本')
     expect(api.calls).toContain('settle')
-    expect(useToolsStore().fileHistory).toHaveLength(1)
+    expect(api.recorded).toHaveLength(1)
   })
 
   it('用 Python 时不需要清理 Office 进程', async () => {
@@ -229,7 +239,7 @@ describe('Office 文档技能', () => {
   })
 
   it('按本机的情况说明可用的方式；只附上要处理的文件类型的示例，没有安装 Office 的类型用 Python 示例', () => {
-    useToolsStore().officeSupport = { word: true, excel: false, powerpoint: false, pythonLibraries: ['openpyxl'], pdfBrowser: 'Microsoft Edge' }
+    api.support = { word: true, excel: false, powerpoint: false, pythonLibraries: ['openpyxl'], pdfBrowser: 'Microsoft Edge' }
     const instructions = instructionsFor('做一份会议纪要的 Word 文档，再把销售数据做成 Excel 表格')
     expect(instructions).toContain('Microsoft Office（language 为 powershell，通过 COM 调用）：已安装 Word')
     expect(instructions).toContain('Python 库（language 为 python）：已安装 openpyxl')
@@ -245,7 +255,7 @@ describe('Office 文档技能', () => {
     expect(instructions).not.toContain('deck = Presentation()')
     expect(instructions).toContain('本机使用 Microsoft Edge 打印。')
 
-    useToolsStore().officeSupport = { word: false, excel: false, powerpoint: false, pythonLibraries: [], pdfBrowser: null }
+    api.support = { word: false, excel: false, powerpoint: false, pythonLibraries: [], pdfBrowser: null }
     const without = instructionsFor('做一个 PPT')
     expect(without).toContain('create_pdf 不可用')
     // 都没有安装时不附示例，说明需要安装
@@ -267,7 +277,7 @@ describe('Office 文档技能', () => {
   })
 
   it('没有判断出文件类型时，说明先用 office_example 获取示例；获取后加入使用说明', async () => {
-    useToolsStore().officeSupport = { word: true, excel: true, powerpoint: true, pythonLibraries: [], pdfBrowser: 'Microsoft Edge' }
+    api.support = { word: true, excel: true, powerpoint: true, pythonLibraries: [], pdfBrowser: 'Microsoft Edge' }
     const instructions = instructionsFor('处理一下这个文件')
     expect(instructions).not.toContain('## 示例：')
     expect(instructions).toContain('先用 office_example 获取要处理的文件类型')
@@ -276,11 +286,12 @@ describe('Office 文档技能', () => {
       model: new MockLanguageModelV3(),
       messages: [{ role: 'user', content: '处理一下这个文件' }],
       skills: [officeSkill],
+      host,
       directCall: { skillId: 'office', toolName: 'office_example', input: { types: ['powerpoint'] } },
     })
     expect(res?.toolCalls[0]?.output).toMatchObject({ types: ['powerpoint'], message: 'PowerPoint 的示例已加入使用说明的「示例代码」一节，照着示例写代码' })
-    const after = officeSkill.instructions as (context: { messages: ModelMessage[] }) => string
-    const withExample = after({ messages: [{ role: 'user', content: '处理一下这个文件' }, { role: 'assistant', content: [{ type: 'tool-call', toolCallId: '1', toolName: 'office_example', input: { types: ['powerpoint'] } }] }] })
+    const after = officeSkill.instructions as Extract<typeof officeSkill.instructions, (...args: never[]) => string>
+    const withExample = after({ host, messages: [{ role: 'user', content: '处理一下这个文件' }, { role: 'assistant', content: [{ type: 'tool-call', toolCallId: '1', toolName: 'office_example', input: { types: ['powerpoint'] } }] }] })
     expect(withExample).toContain('## 示例：PowerPoint（PowerShell 调用 Microsoft Office）')
     expect(withExample).toContain('还需要其他文件类型的示例时，用 office_example 获取')
   })
@@ -318,6 +329,7 @@ describe('PDF', () => {
       model: new MockLanguageModelV3(),
       messages: [{ role: 'user', content: '处理 PDF' }],
       skills: [officeSkill],
+      host,
       directCall: { skillId: 'office', toolName, input: { reason: '处理 PDF', ...input } },
       requestPermission,
     })
@@ -346,7 +358,7 @@ describe('PDF', () => {
     expect(requests[0]!.target).toBe(`新建 ${REPORT}\n\n内容（HTML，共 1 行）：\n${html}`)
     expect(api.prints[0]).toMatchObject({ path: REPORT, html })
     expect(api.prints[0]!.runId).toMatch(/^script-/)
-    expect(useToolsStore().fileHistory.map((item) => item.description)).toEqual(['新建「周报.pdf」（PDF）'])
+    expect(api.recorded.map((item) => item.description)).toEqual(['新建「周报.pdf」（PDF）'])
     expect(res?.toolCalls[0]?.output).toMatchObject({ created: true, path: REPORT, pages: 2, size: '30 KB', content: '「周报.pdf」的内容' })
     expect(res?.displays[0]?.title).toBe('生成 PDF：周报.pdf')
   })
@@ -356,12 +368,12 @@ describe('PDF', () => {
     let res = await pdfCall('create_pdf', { path: '桌面/周报.docx', html: '<p>x</p>' }, requestPermission)
     expect(res?.toolCalls[0]?.error).toContain('必须是 .pdf')
 
-    useToolsStore().officeSupport = { word: true, excel: false, powerpoint: false, pythonLibraries: [], pdfBrowser: null }
+    api.support = { word: true, excel: false, powerpoint: false, pythonLibraries: [], pdfBrowser: null }
     res = await pdfCall('create_pdf', { path: '桌面/周报.pdf', html: '<p>x</p>' }, requestPermission)
     expect(res?.toolCalls[0]?.error).toContain('没有找到 Microsoft Edge')
     expect(requestPermission).not.toHaveBeenCalled()
 
-    useToolsStore().officeSupport = null
+    api.support = null
     api.targets = [{ path: REPORT, exists: true, size: 1024 }]
     res = await pdfCall('create_pdf', { path: '桌面/周报.pdf', html: '<p>x</p>' }, requestPermission)
     expect(requestPermission.mock.calls[0]![0].title).toBe('覆盖「周报.pdf」')
@@ -388,7 +400,7 @@ describe('PDF', () => {
     expect(api.composes[0]).toEqual([{ path: MERGED, parts: [{ path: A, pages: '4-5,1' }, { path: B, rotate: 90 }] }])
     expect(requests[0]).toMatchObject({ kind: 'files-write', title: '生成「合并.pdf」', targetLabel: '计划' })
     expect(requests[0]!.target).toBe(`新建 ${MERGED}（共 6 页）：\n  a.pdf 第 4-5、1 页（3 页）\n  b.pdf 全部 3 页，顺时针旋转 90°`)
-    expect(useToolsStore().fileHistory.map((item) => item.description)).toEqual(['新建「合并.pdf」（PDF）'])
+    expect(api.recorded.map((item) => item.description)).toEqual(['新建「合并.pdf」（PDF）'])
     expect(res?.toolCalls[0]?.output).toMatchObject({ done: true, files: [{ path: MERGED, status: '新建', pages: 6, size: '2.0 KB' }] })
   })
 
@@ -409,13 +421,14 @@ describe('提取文档内容', () => {
       model: new MockLanguageModelV3(),
       messages: [{ role: 'user', content: '先看看这个\n\n【附文件：doc_1｜旧.docx｜1.0 KB】' }, { role: 'assistant', content: '好的' }, { role: 'user', content }],
       skills: [officeSkill],
+      host,
       directCall: { skillId: 'office', toolName: 'extract_document', input },
     })
   }
 
   beforeEach(() => {
     for (const id of ['doc_1', 'doc_2']) {
-      api.documents.set(id, { id, name: id === 'doc_1' ? '旧.docx' : '合同.docx', mediaType: '', size: 4, data: new Blob(['data']), createdAt: 0 })
+      api.documents.set(id, { name: id === 'doc_1' ? '旧.docx' : '合同.docx', size: 4 })
     }
   })
 
@@ -490,6 +503,7 @@ describe('自动检查生成的演示文稿', () => {
       model: new MockLanguageModelV3(),
       messages: [{ role: 'user', content: '做一个年度总结的 PPT' }, ...history],
       skills: [officeSkill],
+      host,
       directCall: { skillId: 'office', toolName: 'run_office_script', input: { language: 'powershell', code: CODE, files: ['桌面/年度总结.pptx'], reason: '做 PPT' } },
       requestPermission,
     })
@@ -544,6 +558,7 @@ describe('自动检查生成的演示文稿', () => {
       model: new MockLanguageModelV3(),
       messages: [{ role: 'user', content: '做一个 PPT' }],
       skills: [officeSkill],
+      host,
       directCall: { skillId: 'office', toolName: 'run_office_script', input: { language: 'python', code: 'print(1)', files: ['桌面/年度总结.pptx'], reason: '做 PPT' } },
       requestPermission: async () => true,
     })

@@ -4,6 +4,7 @@ import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import * as files from '@/files/api'
+import { resolveRootPath } from '@/files/paths'
 
 // 最多保留的文件操作记录（用于撤销）
 const MAX_FILE_HISTORY = 20
@@ -98,20 +99,9 @@ export const useToolsStore = defineStore('tools', () => {
     fileRoots.value = fileRoots.value.filter((root) => root.path !== path)
   }
 
-  /**
-   * 把用户或 LLM 给出的路径解析为完整路径：
-   * 支持以授权文件夹的名称开头（如「下载」「下载/发票」），其余原样返回（由 Rust 端校验）
-   */
+  /** 把用户或 LLM 给出的路径解析为完整路径：支持以授权文件夹的名称开头（如「下载/发票」） */
   function resolvePath(path: string): string {
-    const trimmed = path.trim().replace(/^["'「]|["'」]$/g, '')
-    for (const root of fileRoots.value) {
-      if (trimmed === root.name) return root.path
-      for (const separator of ['/', '\\']) {
-        const prefix = `${root.name}${separator}`
-        if (trimmed.startsWith(prefix)) return `${root.path}${root.path.includes('\\') ? '\\' : '/'}${trimmed.slice(prefix.length)}`
-      }
-    }
-    return trimmed
+    return resolveRootPath(fileRoots.value, path)
   }
 
   function record(operation: Omit<FileOperation, 'id' | 'createdAt' | 'undone'>): FileOperation {

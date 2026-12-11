@@ -46,3 +46,7 @@ playwright-report/
 # Agent 评测：配置中有 API Key，结果只用于本地对比
 /evals/eval.config.json
 /evals/results/
+
+# Agent 进程（sidecar）：开发时的打包结果与发布用的可执行文件（npm run sidecar:bundle 生成）
+/sidecar/dist/
+/src-tauri/binaries/

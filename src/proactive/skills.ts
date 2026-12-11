@@ -24,8 +24,8 @@ export function proactiveSkills(skills: readonly Skill[]): Skill[] {
       ...skill,
       tools,
       // 使用说明中可能提到修改类的工具，说明这次只能用哪些
-      instructions: () => {
-        const base = typeof skill.instructions === 'function' ? skill.instructions() : skill.instructions
+      instructions: (context) => {
+        const base = typeof skill.instructions === 'function' ? skill.instructions(context) : skill.instructions
         return `${base.trim()}\n- 这次是主动交互，只能使用读取信息的工具：${names}。`
       },
     }]

@@ -1,17 +1,14 @@
 import type { ToolExecutionOptions } from 'ai'
+import type { AudioInfo } from '@/agent/host'
 import type { Skill, ToolDisplay } from '@/agent/types'
-import type { StoredAudio, Transcript } from '@/utils/audios'
+import type { Transcript } from '@/utils/attachments'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
 import { errorMessage } from '@/agent/utils'
 import { analyzeTranscript, listenToAudio } from '@/audio/analyze'
-import { clipWav, decodeAudio, formatTranscript, MAX_DURATION_SECONDS, SAMPLE_RATE, transcribeSamples } from '@/audio/transcribe'
-import { readFileBytes } from '@/files/api'
-import { useModelsStore } from '@/stores/models'
-import { useToolsStore } from '@/stores/tools'
-import { useTranscriptionStore } from '@/stores/transcription'
-import { addAudio, AUDIO_SKILL_ID, findLatestAudioIds, formatDuration, loadAudio, MAX_AUDIO_BYTES, saveTranscript } from '@/utils/audios'
+import { formatTranscript, MAX_DURATION_SECONDS } from '@/audio/transcribe'
+import { AUDIO_SKILL_ID, findLatestAudioIds, formatDuration } from '@/utils/audio-markers'
 
 export { AUDIO_SKILL_ID }
 
@@ -19,63 +16,52 @@ export { AUDIO_SKILL_ID }
 export const LISTEN_MAX_SECONDS = 5 * 60
 /** 转录结果交给执行模块的预览长度（完整的转录稿以卡片展示给用户） */
 const PREVIEW_LENGTH = 3000
-
-const MEDIA_TYPES: Record<string, string> = {
-  mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac',
-  ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', webm: 'audio/webm', weba: 'audio/webm', amr: 'audio/amr',
-}
+/** 短于多少秒的音频算是空的 */
+const MIN_SECONDS = 0.1
 
 const sourceParams = {
   audioId: z.string().optional().describe('要处理的音频 id（消息中【附音频：id｜…】里的 id）。处理用户最近发送的音频时省略'),
   path: z.string().optional().describe('授权文件夹中音频文件的完整路径；用户给出了文件路径、而不是在对话中发送音频时使用'),
 }
 
-function describeAudio(audio: StoredAudio) {
+function describeAudio(audio: AudioInfo) {
   return { audioId: audio.id, name: audio.name, ...(audio.duration ? { duration: formatDuration(audio.duration) } : {}) }
 }
 
 /** 找到要处理的音频：授权文件夹中的文件（读取后附加到这一轮的消息上），或对话中发送的音频 */
-async function resolveAudio(options: ToolExecutionOptions, input: { audioId?: string, path?: string }): Promise<StoredAudio> {
+async function resolveAudio(options: ToolExecutionOptions, input: { audioId?: string, path?: string }): Promise<AudioInfo> {
   const context = getSkillContext(options)
+  const { files, audio: audios } = context.host
   if (input.path) {
-    const store = useToolsStore()
-    const path = store.resolvePath(input.path)
     context.setStatus?.('正在读取音频文件…')
-    const bytes = await readFileBytes(store.rootPaths, path, MAX_AUDIO_BYTES)
-    const name = path.split(/[\\/]/).pop() || '音频'
-    const extension = name.split('.').pop()?.toLowerCase() ?? ''
-    const ref = await addAudio(new Blob([bytes as BlobPart], { type: MEDIA_TYPES[extension] ?? '' }), name)
+    const ref = await audios.importFile(files.resolvePath(input.path))
     context.attachAudios?.([ref])
-    return (await loadAudio(ref.id))!
+    return (await audios.get(ref.id))!
   }
   const id = input.audioId || findLatestAudioIds(options.messages)[0]
   if (!id) throw new Error('对话中还没有音频：请把音频文件拖进对话框（或点「添加附件」），也可以告诉我它在授权文件夹中的路径')
-  const audio = await loadAudio(id)
+  const audio = await audios.get(id)
   if (!audio) throw new Error(`找不到音频 ${id}，它可能已经被删除`)
   return audio
 }
 
-async function decode(audio: StoredAudio, options: ToolExecutionOptions): Promise<Float32Array> {
+/** 解码前检查时长：解码后的数据都在内存里，太长的音频放不下 */
+function beforeDecode(audio: AudioInfo, options: ToolExecutionOptions) {
   if (audio.duration > MAX_DURATION_SECONDS) {
     throw new Error(`音频太长（${formatDuration(audio.duration)}），最长支持 ${formatDuration(MAX_DURATION_SECONDS)}，可以先剪成几段`)
   }
   getSkillContext(options).setStatus?.('正在解码音频…')
-  return decodeAudio(audio.data)
 }
 
 /** 转录结果：转录过的直接使用，否则转录并保存 */
-async function ensureTranscript(audio: StoredAudio, options: ToolExecutionOptions): Promise<Transcript> {
+async function ensureTranscript(audio: AudioInfo, options: ToolExecutionOptions): Promise<Transcript> {
   if (audio.transcript) return audio.transcript
   const context = getSkillContext(options)
-  const samples = await decode(audio, options)
-  const transcriptionStore = useTranscriptionStore()
-  const result = await transcribeSamples(samples, {
-    transcribe: (wav, signal) => transcriptionStore.transcribeClip(wav, signal),
+  beforeDecode(audio, options)
+  return context.host.audio.transcribe(audio.id, {
     signal: context.abortSignal,
     onProgress: (done, total) => context.setStatus?.(total > 1 ? `正在转录 ${done}/${total}（每段约一分钟）…` : '正在转录…'),
   })
-  await saveTranscript(audio.id, result)
-  return result
 }
 
 const TASK_TITLES = { summary: '音频总结', minutes: '会议纪要', question: '关于音频的回答' } as const
@@ -153,19 +139,18 @@ export const audioSkill: Skill = {
       execute: async ({ question, ...source }, options) => {
         const context = getSkillContext(options)
         const audio = await resolveAudio(options, source)
-        const samples = await decode(audio, options)
-        const { wav, seconds, truncated } = clipWav(samples, LISTEN_MAX_SECONDS)
-        if (seconds * SAMPLE_RATE < SAMPLE_RATE / 10) throw new Error('音频是空的')
+        beforeDecode(audio, options)
+        const { wav, seconds, totalSeconds, truncated } = await context.host.audio.clip(audio.id, LISTEN_MAX_SECONDS)
+        if (seconds < MIN_SECONDS) throw new Error('音频是空的')
 
         context.setStatus?.('正在听…')
-        const model = useModelsStore().resolveModel('audio') ?? context.model
         let output: string
         try {
           output = await listenToAudio({
-            model,
+            model: context.audioModel,
             wav,
             question,
-            context: `${audio.name}${truncated ? `（只截取了开头 ${formatDuration(seconds)}，全长 ${formatDuration(samples.length / SAMPLE_RATE)}）` : ''}`,
+            context: `${audio.name}${truncated ? `（只截取了开头 ${formatDuration(seconds)}，全长 ${formatDuration(totalSeconds)}）` : ''}`,
             abortSignal: context.abortSignal,
           })
         }

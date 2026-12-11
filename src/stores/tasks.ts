@@ -1,23 +1,11 @@
-import type { Task, TaskPriority, TaskRecurrence } from '@/tasks/model'
+import type { Task, TaskInput } from '@/tasks/model'
 import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed } from 'vue'
 import { useRemindersStore } from '@/stores/reminders'
 import { isOverdue, nextOccurrence, sortTasks, startOfDay } from '@/tasks/model'
 
-export interface TaskInput {
-  title: string
-  notes?: string
-  /** 截止时间；null 表示清除 */
-  due?: number | null
-  dueHasTime?: boolean
-  priority?: TaskPriority
-  tags?: string[]
-  /** 重复规则；null 表示清除 */
-  recurrence?: TaskRecurrence | null
-  /** 提醒时间；null 表示清除 */
-  remindAt?: number | null
-}
+export type { TaskInput } from '@/tasks/model'
 
 function createTaskId(): string {
   return `task-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`

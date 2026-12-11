@@ -3,7 +3,7 @@ import type { AppWindow, Monitor, WindowAction, WindowLayout } from '@/utils/app
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
-import { launchApp, LAYOUT_DESCRIPTIONS, layoutRects, listInstalledApps, listWindows, searchApps, setWindowRects, windowAction } from '@/utils/apps'
+import { LAYOUT_DESCRIPTIONS, layoutRects, searchApps } from '@/utils/apps'
 
 export const APPS_SKILL_ID = 'apps'
 
@@ -61,8 +61,8 @@ ${LAYOUTS.map((layout) => `  - ${layout}：${LAYOUT_DESCRIPTIONS[layout]}`).join
       inputSchema: z.object({
         query: z.string().optional().describe('只列出应用名或标题中包含这些文字的窗口；省略时列出全部'),
       }),
-      execute: async ({ query }) => {
-        const { windows, monitors } = await listWindows()
+      execute: async ({ query }, options) => {
+        const { windows, monitors } = await getSkillContext(options).host.apps.listWindows()
         const q = query?.trim().toLowerCase()
         const matched = q ? windows.filter((window) => `${window.app} ${window.title}`.toLowerCase().includes(q)) : windows
         return { windows: matched.map(describeWindow), monitors: monitors.map(describeMonitor) }
@@ -74,8 +74,8 @@ ${LAYOUTS.map((layout) => `  - ${layout}：${LAYOUT_DESCRIPTIONS[layout]}`).join
       inputSchema: z.object({
         query: z.string().min(1).describe('应用的名称、简称或类别，如「VS Code」「终端」「浏览器」「微信」'),
       }),
-      execute: async ({ query }) => {
-        const apps = searchApps(await listInstalledApps(), query)
+      execute: async ({ query }, options) => {
+        const apps = searchApps(await getSkillContext(options).host.apps.listInstalled(), query)
         return apps.length
           ? { apps }
           : { apps, message: `开始菜单中没有找到「${query}」，可以换个名称（如中文名、英文名或全称）再试` }
@@ -90,20 +90,21 @@ ${LAYOUTS.map((layout) => `  - ${layout}：${LAYOUT_DESCRIPTIONS[layout]}`).join
       }),
       execute: async ({ appId, name }, options) => {
         const context = getSkillContext(options)
-        const before = new Set((await listWindows()).windows.map((window) => window.id))
+        const { apps } = context.host
+        const before = new Set((await apps.listWindows()).windows.map((window) => window.id))
         context.setStatus?.(`正在打开「${name}」…`)
-        await launchApp(appId)
+        await apps.launch(appId)
 
         // 等新窗口出现：有的应用启动较慢，有的会先显示启动画面
         const deadline = Date.now() + LAUNCH_WAIT_MS
         while (Date.now() < deadline) {
           if (context.abortSignal?.aborted) throw context.abortSignal.reason
           await sleep(LAUNCH_POLL_MS)
-          const created = (await listWindows()).windows.filter((window) => !before.has(window.id))
+          const created = (await apps.listWindows()).windows.filter((window) => !before.has(window.id))
           if (created.length) {
             // 再等一下，让窗口标题更新（如浏览器加载完首页）
             await sleep(LAUNCH_POLL_MS)
-            const { windows } = await listWindows()
+            const { windows } = await apps.listWindows()
             return { launched: true, newWindows: windows.filter((window) => !before.has(window.id)).map(describeWindow) }
           }
         }
@@ -123,12 +124,12 @@ ${LAYOUTS.map((layout) => `  - ${layout}：${LAYOUT_DESCRIPTIONS[layout]}`).join
         reason: z.string().optional().describe('关闭窗口时向用户说明为什么要关，一句话'),
       }),
       execute: async ({ windowId, action, reason }, options) => {
-        const window = (await listWindows()).windows.find((item) => item.id === windowId)
+        const context = getSkillContext(options)
+        const window = (await context.host.apps.listWindows()).windows.find((item) => item.id === windowId)
         if (!window) throw new Error('找不到这个窗口，它可能已经关闭了，请重新 list_windows')
         const name = `${window.title}（${window.app}）`
 
         if (action === 'close') {
-          const context = getSkillContext(options)
           context.setStatus?.('等待你的同意…')
           const allowed = await context.requestPermission?.({
             kind: APPS_CLOSE_PERMISSION,
@@ -141,7 +142,7 @@ ${LAYOUTS.map((layout) => `  - ${layout}：${LAYOUT_DESCRIPTIONS[layout]}`).join
           if (!allowed) return { done: false, window: name, message: '用户没有同意关闭这个窗口' }
         }
 
-        await windowAction(windowId, action as WindowAction)
+        await context.host.apps.windowAction(windowId, action as WindowAction)
         return { done: true, window: name, action }
       },
     }),
@@ -154,8 +155,9 @@ ${LAYOUTS.map((layout) => `  - ${layout}：${LAYOUT_DESCRIPTIONS[layout]}`).join
         monitor: z.number().optional().describe('放在哪个显示器上（list_windows 返回的 monitors 的 index）；省略时用主显示器'),
         minimizeOthers: z.boolean().optional().describe('是否把其余窗口都最小化（「只留下这些窗口」）'),
       }),
-      execute: async ({ windowIds, layout, monitor, minimizeOthers }) => {
-        const { windows, monitors } = await listWindows()
+      execute: async ({ windowIds, layout, monitor, minimizeOthers }, options) => {
+        const { apps } = getSkillContext(options).host
+        const { windows, monitors } = await apps.listWindows()
         const ids = [...new Set(windowIds)]
         const missing = ids.filter((id) => !windows.some((window) => window.id === id))
         if (missing.length) throw new Error(`找不到窗口 ${missing.join('、')}，它们可能已经关闭了，请重新 list_windows`)
@@ -164,17 +166,17 @@ ${LAYOUTS.map((layout) => `  - ${layout}：${LAYOUT_DESCRIPTIONS[layout]}`).join
 
         if (minimizeOthers) {
           for (const window of windows) {
-            if (!ids.includes(window.id) && !window.minimized) await windowAction(window.id, 'minimize')
+            if (!ids.includes(window.id) && !window.minimized) await apps.windowAction(window.id, 'minimize')
           }
         }
         if (layout === 'maximize') {
-          for (const id of ids) await windowAction(id, 'maximize')
+          for (const id of ids) await apps.windowAction(id, 'maximize')
         }
         else {
-          await setWindowRects(layoutRects(layout, ids, area))
+          await apps.setWindowRects(layoutRects(layout, ids, area))
         }
         // 从后往前依次切到前台：这些窗口都显示在其他窗口前面，最后第一个窗口成为当前窗口
-        for (const id of [...ids].reverse()) await windowAction(id, 'focus').catch(() => {})
+        for (const id of [...ids].reverse()) await apps.windowAction(id, 'focus').catch(() => {})
 
         const arranged = ids.map((id) => windows.find((window) => window.id === id)!).map(describeWindow)
         return { done: true, layout, monitor: area.index, windows: arranged }

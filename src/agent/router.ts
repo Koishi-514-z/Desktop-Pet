@@ -1,4 +1,5 @@
 import type { LanguageModel, ModelMessage } from 'ai'
+import type { AgentHost } from '@/agent/host'
 import type { RouteDecision, Skill } from '@/agent/types'
 import { generateText } from 'ai'
 import { buildImageRequestPrompt, buildImageRequestSystemPrompt, buildRouterPrompt, buildRouterSystemPrompt } from '@/agent/prompts'
@@ -53,6 +54,8 @@ interface RouterOptions {
   skills: Skill[]
   /** 用户在输入框旁指定的技能：必须执行 */
   requested?: Skill[]
+  /** 宿主：技能目录中写入它的实时状态（如知识库中有哪些文档） */
+  host?: AgentHost
   abortSignal?: AbortSignal
 }
 
@@ -71,12 +74,12 @@ export function withRequestedSkills(decision: RouteDecision, requested: Skill[])
  * 用户指定了技能时，提示中说明这些技能必须执行，结果中也一定包含它们（见 withRequestedSkills）
  */
 export async function routeIntent(options: RouterOptions): Promise<RouteDecision> {
-  const { model, messages, skills, requested = [], abortSignal } = options
+  const { model, messages, skills, requested = [], host, abortSignal } = options
   if (skills.length === 0) return { task: false, reason: '没有可用的技能' }
 
   const { text } = await generateText({
     model,
-    system: buildRouterSystemPrompt(skills),
+    system: buildRouterSystemPrompt(skills, host),
     prompt: buildRouterPrompt(recentMessages(messages, ROUTER_CONTEXT_SIZE), requested),
     temperature: 0,
     abortSignal,
@@ -89,12 +92,12 @@ export async function routeIntent(options: RouterOptions): Promise<RouteDecision
  * 读出图片后才知道要做什么。只是想看懂图片、或者图中的指令不是写给桌宠的时候不是任务
  */
 export async function routeImageRequest(options: RouterOptions, imageContent: string): Promise<RouteDecision> {
-  const { model, messages, skills, abortSignal } = options
+  const { model, messages, skills, host, abortSignal } = options
   if (skills.length === 0) return { task: false, reason: '没有可用的技能' }
 
   const { text } = await generateText({
     model,
-    system: buildImageRequestSystemPrompt(skills),
+    system: buildImageRequestSystemPrompt(skills, host),
     prompt: buildImageRequestPrompt(recentMessages(messages, ROUTER_CONTEXT_SIZE), imageContent),
     temperature: 0,
     abortSignal,

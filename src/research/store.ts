@@ -1,17 +1,12 @@
+import type { StoredReport } from '@/research/types'
 import { getJson, KV_STORE, setJson, withStore } from '@/utils/db'
+
+export type { StoredReport } from '@/research/types'
 
 /**
  * 深度研究的报告保存在 IndexedDB 中（最近 20 份）：研究完成后再要求保存为文件时（如下一轮说「存到桌面」），
  * 可以按 reportId 取出完整的报告，不需要模型把全文再写一遍
  */
-
-export interface StoredReport {
-  id: string
-  title: string
-  topic: string
-  markdown: string
-  createdAt: number
-}
 
 const INDEX_KEY = 'research/index'
 const MAX_REPORTS = 20

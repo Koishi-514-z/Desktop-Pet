@@ -98,8 +98,8 @@ async function followProgress(stream: AsyncIterable<TextStreamPart<ToolSet>>, op
 }
 
 function createSkillContext(options: AgentRunOptions): SkillContext {
-  const { model, visionModel, abortSignal, requestPermission, askUser, attachImages, attachAudios, setStatus } = options
-  return { model, visionModel: visionModel ?? model, abortSignal, requestPermission, askUser, attachImages, attachAudios, setStatus }
+  const { model, visionModel, audioModel, host, abortSignal, requestPermission, askUser, attachImages, attachAudios, setStatus } = options
+  return { model, visionModel: visionModel ?? model, audioModel: audioModel ?? model, host, abortSignal, requestPermission, askUser, attachImages, attachAudios, setStatus }
 }
 
 /** 合并多个技能的工具：多个技能共用同一个工具（如 read_file）时只保留一份；不同的工具重名时后者会被忽略 */
@@ -203,7 +203,7 @@ export async function executeSkills(
     const now = new Date()
     // truncated：之前的输出因为超过长度上限被截断过，提醒模型精简；stepMessages 为这一轮交给模型的消息（技能据此生成使用说明）
     const system = (truncated: boolean, stepMessages: ModelMessage[]) => [
-      buildExecutorSystemPrompt(loadedSkills(), { now, steps: plannedSteps, background, others: otherSkills(), maxSteps, complex, canAskUser, messages: stepMessages }),
+      buildExecutorSystemPrompt(loadedSkills(), { now, steps: plannedSteps, background, others: otherSkills(), maxSteps, complex, canAskUser, messages: stepMessages, host: options.host }),
       truncated ? TRUNCATED_OUTPUT_NOTE : '',
     ].filter(Boolean).join('\n\n')
 

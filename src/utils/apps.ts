@@ -1,9 +1,7 @@
-import { invoke } from '@tauri-apps/api/core'
-import { isTauri } from '@/composables/desktop'
-
 /**
- * 应用程序与窗口管理（Rust 端见 src-tauri/src/apps.rs）：调用封装，以及不依赖系统的两部分逻辑——
+ * 应用程序与窗口管理（Rust 端见 src-tauri/src/apps.rs）：数据类型，以及不依赖系统的两部分逻辑——
  * 按名称查找已安装的应用（中英文别名）、在显示器的工作区中计算排列窗口的位置。
+ * 调用 Rust 端的封装在宿主中（src/host/system.ts），技能通过宿主接口使用
  */
 
 /** 一个打开的窗口；位置为看得到的范围（物理像素） */
@@ -46,35 +44,6 @@ export interface WindowRect {
   y: number
   width: number
   height: number
-}
-
-function ensureDesktop() {
-  if (!isTauri) throw new Error('管理应用与窗口需要在桌面应用中使用')
-}
-
-export async function listWindows(): Promise<{ windows: AppWindow[], monitors: Monitor[] }> {
-  ensureDesktop()
-  return invoke('apps_list_windows')
-}
-
-export async function listInstalledApps(): Promise<InstalledApp[]> {
-  ensureDesktop()
-  return invoke('apps_list_installed')
-}
-
-export async function launchApp(appId: string): Promise<void> {
-  ensureDesktop()
-  await invoke('apps_launch', { appId })
-}
-
-export async function windowAction(id: number, action: WindowAction): Promise<void> {
-  ensureDesktop()
-  await invoke('apps_window_action', { id, action })
-}
-
-export async function setWindowRects(rects: WindowRect[]): Promise<void> {
-  ensureDesktop()
-  await invoke('apps_set_window_rects', { rects })
 }
 
 // ===== 查找应用 =====

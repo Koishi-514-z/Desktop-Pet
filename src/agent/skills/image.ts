@@ -4,7 +4,6 @@ import { generateText, tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
 import { errorMessage, messageText } from '@/agent/utils'
-import { loadImage } from '@/utils/images'
 
 export const IMAGE_SKILL_ID = 'image'
 
@@ -40,8 +39,9 @@ async function resolveImages(imageIds: string[] | undefined, options: ToolExecut
   const ids = (imageIds?.length ? imageIds : findLatestImageIds(options.messages)).slice(0, MAX_IMAGES)
   if (ids.length === 0) throw new Error('没有可处理的图片：用户还没有发送图片或截图')
 
+  const { host } = getSkillContext(options)
   const images = await Promise.all(ids.map(async (id) => {
-    const image = await loadImage(id)
+    const image = await host.images.load(id)
     if (!image) throw new Error(`找不到图片 ${id}，它可能已经被删除`)
     return image
   }))

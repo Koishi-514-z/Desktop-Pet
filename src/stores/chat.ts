@@ -11,7 +11,7 @@ import { useLocalStorage } from '@vueuse/core'
 import { streamText } from 'ai'
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
-import { buildAgentContextPrompt, buildEventMessage, runAgent, runProactiveAgent } from '@/agent'
+import { buildAgentContextPrompt, buildEventMessage } from '@/agent'
 import { buildToolLog, trimDialog } from '@/agent/compact'
 import { appendToolLog, TURN_CONTEXT_NOTE, withTurnContext } from '@/agent/prompts'
 import { imageMarkers, MAX_IMAGES } from '@/agent/skills/image'
@@ -21,6 +21,7 @@ import { errorMessage, formatDateTime, truncate } from '@/agent/utils'
 import { extractEmotionTags } from '@/utils/emotion-tags'
 import { stripReplyTags } from '@/utils/motion-tags'
 import { useIndexedDBStorage } from '@/composables/storage'
+import { runAgentTask } from '@/host/runner'
 import { useAgentStore } from '@/stores/agent'
 import { useCharacterStore } from '@/stores/character'
 import { useLanguageStore } from '@/stores/language'
@@ -35,7 +36,7 @@ import { audioMarkers, deleteAudios, MAX_AUDIOS } from '@/utils/audios'
 import type { DocumentRef } from '@/utils/documents'
 import { deleteDocuments, documentMarkers, MAX_DOCUMENTS } from '@/utils/documents'
 import { deleteImages } from '@/utils/images'
-import { resolveLanguageModel } from '@/utils/llm'
+import { resolveLanguageModel, toModelSpec } from '@/utils/llm'
 import { toMemoryDialog } from '@/memory/writer'
 import { createBatchId } from '@/memory/api'
 import { MEMORY_SKILL_ID } from '@/agent/skills/memory'
@@ -549,7 +550,8 @@ export const useChatStore = defineStore('chat', () => {
     try {
       // 角色回复用对话模型；意图识别、工具执行、识图可以各自单独指定模型（见 stores/models.ts），没有指定时也用对话模型
       const model = resolveLanguageModel(provider)
-      const executorModel = modelsStore.resolveModel('executor') ?? model
+      // Agent 可能在 Agent 进程中运行：传过去的是模型的连接信息
+      const executorModel = modelsStore.resolveSpec('executor') ?? toModelSpec(provider)
 
       // 角色状态读取：与记忆检索、意图识别并行进行（上一轮的更新还没完成时会稍等一下）；读取失败不影响对话
       const characterPromise = characterStore.read().catch((error) => {
@@ -568,14 +570,18 @@ export const useChatStore = defineStore('chat', () => {
 
       // 阶段一、二：意图识别与工具执行，不需要技能时返回 null
       if (turn.type === 'user') {
-        agentResult = await runAgent({
-          model: executorModel,
+        agentResult = await runAgentTask({
+          models: {
+            executor: executorModel,
+            // 意图识别只区分闲聊与任务，可以用便宜快速的小模型
+            router: modelsStore.resolveSpec('router') ?? undefined,
+            vision: modelsStore.resolveSpec('vision') ?? undefined,
+            // 听音频的模型只有音频理解技能用到：配置有误时退回执行模型（由技能提示换一个模型），不影响其他请求
+            audio: modelsStore.tryResolveSpec('audio') ?? undefined,
+          },
           messages: agentDialog,
           // 相关记忆也提供给工具执行阶段，便于推断用户没有明说的参数（如所在城市）
           background: recallPromise.then((recalled) => recalled?.facts ?? ''),
-          visionModel: modelsStore.resolveModel('vision') ?? undefined,
-          // 意图识别只区分闲聊与任务，可以用便宜快速的小模型
-          routerModel: modelsStore.resolveModel('router') ?? undefined,
           skills: agentStore.activeSkills,
           directCall: turn.directCall,
           // 用户在输入框旁指定的技能：照常意图识别，但一定会用它们（也可以再用其他技能）
@@ -604,8 +610,9 @@ export const useChatStore = defineStore('chat', () => {
         })
       }
       else if (proactive?.skills?.length) {
-        agentResult = await runProactiveAgent({
-          model: executorModel,
+        agentResult = await runAgentTask({
+          mode: 'proactive',
+          models: { executor: executorModel, audio: modelsStore.tryResolveSpec('audio') ?? undefined },
           messages: agentDialog,
           background: recallPromise.then((recalled) => recalled?.facts ?? ''),
           skills: proactive.skills,

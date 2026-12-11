@@ -151,7 +151,7 @@
 pnpm install
 ```
 
-**以桌面应用运行**（会自动启动 Vite 开发服务器；第一次运行要编译 Rust 依赖，比较慢）：
+**以桌面应用运行**（会自动启动 Vite 开发服务器，并持续构建 Agent 进程；第一次运行要编译 Rust 依赖，比较慢）：
 
 ```sh
 pnpm exec tauri dev
@@ -198,7 +198,7 @@ pnpm dev
 | 命令 | 说明 |
 | --- | --- |
 | `pnpm exec tauri dev` | 以桌面应用形式启动开发版本 |
-| `pnpm exec tauri build` | 构建桌面应用安装包 |
+| `pnpm tauri:build` | 构建桌面应用安装包（连同 Agent 进程） |
 | `pnpm dev` | 启动前端开发服务器（浏览器中运行） |
 | `pnpm build` | 类型检查并构建前端生产版本 |
 | `pnpm type-check` | 使用 `vue-tsc` 进行类型检查 |
@@ -206,14 +206,15 @@ pnpm dev
 | `pnpm format` | 使用 Prettier 格式化 `src/` |
 | `pnpm test:unit` | 运行 Vitest 单元测试 |
 | `pnpm test:e2e` | 运行 Playwright 端到端测试（第一次需要先执行 `npx playwright install`） |
-| `pnpm eval` | 用真实的模型跑 Agent 评测（见下文） |
+| `pnpm sidecar:dev` | 持续构建 Agent 进程（`tauri dev` 会自动运行） |
+| `pnpm sidecar:bundle` | 把 Agent 进程做成单文件可执行程序，放到 `src-tauri/binaries/`（`tauri:build` 会自动运行） |
 
 ### 目录结构
 
 ```
 src/                 # 前端（Vue 3）
 ├── components/      # 界面：Live2D 舞台、对话面板、字幕、屏幕指引、设置页（含待办）等
-├── agent/           # Agent：意图识别、工具执行，skills/ 中是各个技能
+├── agent/           # Agent：意图识别、工具执行，skills/ 中是各个技能（在 Agent 进程中运行，见下文）
 ├── character/       # 角色认知引擎：角色自己的状态（人格、作息、情绪、关系、喜好、正在做的事、小目标），回复前读取、回复后更新
 ├── memory/          # 长期记忆：检索、写入、整理
 ├── proactive/       # 主动交互：时机、筛选与判断
@@ -221,28 +222,33 @@ src/                 # 前端（Vue 3）
 ├── guide/           # 屏幕指引
 ├── web/             # 网页搜索与网页读取
 ├── stores/          # Pinia 状态
+├── host/            # 宿主：Agent 用到的外部能力在界面一侧的实现，以及连接 Agent 进程
 └── utils/           # 各服务商的接口适配、存储等工具
+sidecar/             # Agent 进程（Node.js）的入口
 src-tauri/           # 桌面端（Rust）：窗口与托盘、划词与截图、窗口截取与界面元素识别、
-                     # 本地文件与 Office / PDF、长期记忆与知识库（SQLite）、应用与窗口、系统诊断
-evals/               # Agent 评测
+                     # 本地文件与 Office / PDF、长期记忆与知识库（SQLite）、应用与窗口、系统诊断，启动 Agent 进程
 ```
+
+### Agent 进程
+
+桌面应用中，意图识别与工具执行（[src/agent/](src/agent/)）在一个单独的 Node.js 进程中运行：
+
+- 桌面端启动时运行它（[sidecar.rs](src-tauri/src/sidecar.rs)），它只监听本机的一个端口，界面带着启动时生成的 token 通过 WebSocket 连接（协议见 [protocol.ts](src/agent/remote/protocol.ts)）。
+- 技能用到的外部能力（本地文件、截图、待办、记忆等）都通过宿主接口 [AgentHost](src/agent/host.ts) 使用，由界面一侧实现（[src/host/](src/host/)）。因此 `src/agent/` 中的代码不能引用界面、Tauri 或浏览器 API，[boundary.spec.ts](src/agent/__tests__/boundary.spec.ts) 和 `tsconfig.sidecar.json` 会检查。
+- 调用模型的请求由 Agent 进程发出，使用系统代理（环境变量 `HTTPS_PROXY` 等，或 Windows 的代理设置；不支持 PAC 脚本与 SOCKS 代理）。
+- 开发时 Agent 进程由 `node` 运行 `sidecar/dist/agent.cjs`，重新构建后自动重启；发布时打包成单文件可执行程序（Node.js SEA）随应用一起安装。
+- 在浏览器中运行、或者没有连上 Agent 进程（如还没有构建）时，Agent 直接在界面中运行，结果相同。调试时可以在控制台执行 `localStorage.setItem('debug/agent-runtime', 'local')` 让 Agent 一直在界面中运行。
 
 ### 新增技能
 
 在 [src/agent/skills/](src/agent/skills/) 下实现一个 `Skill`（名称、描述、示例说法、使用说明和若干工具），再在 [skills/index.ts](src/agent/skills/index.ts) 中注册。可以参考已有的技能，比如 [weather.ts](src/agent/skills/weather.ts)（最简单的工具）、[selection.ts](src/agent/skills/selection.ts)（在工具中调用模型、用卡片展示结果）、[files.ts](src/agent/skills/files.ts)（操作前请用户确认）。
-
-### 评测
-
-[evals/](evals/) 中有一套 Agent 评测，用真实的模型跑几十条典型对话，检查意图识别和工具调用是否正确，并统计 token 用量与耗时。改提示词或换模型前后各跑一次，就能看出效果是变好还是变差了。工具不会真正执行，所以不会读写文件或联网，但会调用模型、产生费用。
-
-1. 把 `evals/eval.config.example.json` 复制为 `evals/eval.config.json`（不会提交），填上要评测的模型。
-2. 运行 `pnpm eval`。设置环境变量 `EVAL_MODE=route` 只测意图识别，`EVAL_FILTER=weather,office` 只跑部分用例。结果保存在 `evals/results/`，并与上一次的结果对比。
 
 ## 注意事项
 
 - API Key 等设置、会话、待办、记忆和知识库都只保存在本地，由应用直接请求各服务商的接口。桌面应用和浏览器中的设置互不相通。
 - 被阅读的文件、网页内容、截图、录音和脚本的输出会发送给对应模型的服务商；知识库中的文档会发送给向量模型的服务商生成向量。
 - 「运行脚本」运行的代码拥有和你相同的权限，请在确认卡片中看清代码再允许。
+- 打包时用 `pnpm tauri:build`，它会先生成 Agent 进程的可执行文件（约 90 MB，包含 Node.js）。直接用 `tauri build` 打出的安装包中没有 Agent 进程，Agent 会在界面中运行。
 - 打包前需要把 [tauri.conf.json](src-tauri/tauri.conf.json) 中的 `identifier` 改成唯一的值（默认的 `com.tauri.dev` 不能用于打包）。改了之后 WebView 的数据目录也会变，之前保存的设置需要重新填写。
 - 目前窗口只覆盖一块显示器。
 - 仓库自带的 Live2D 模型和语音素材版权归原作者所有，仅供学习交流使用。

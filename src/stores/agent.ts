@@ -1,7 +1,7 @@
 import type { Skill } from '@/agent/types'
 import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
-import { computed } from 'vue'
+import { computed, markRaw } from 'vue'
 import { builtinSkills } from '@/agent/skills'
 
 // Agent 设置：总开关与各技能的启用状态
@@ -13,7 +13,8 @@ export const useAgentStore = defineStore('agent', () => {
   // 用户选择了「始终允许」的权限类型（如 screen-capture），这些请求不再询问
   const alwaysAllowedPermissions = useLocalStorage<string[]>('settings/agent/alwaysAllowedPermissions', [])
 
-  const skills = builtinSkills
+  // markRaw 避免 Vue 将工具（含 zod schema）转换为响应式代理
+  const skills = builtinSkills.map((skill) => markRaw(skill))
 
   // 本次对话可用的技能
   const activeSkills = computed<Skill[]>(() =>

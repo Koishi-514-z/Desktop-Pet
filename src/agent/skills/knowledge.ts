@@ -1,12 +1,11 @@
+import type { AgentHost } from '@/agent/host'
 import type { Skill, ToolDisplay } from '@/agent/types'
-import type { AddOutcome, KnowledgeDocument, SearchHit } from '@/knowledge/api'
+import type { AddOutcome, KnowledgeDocument, SearchHit } from '@/knowledge/types'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
 import { formatDate } from '@/agent/utils'
-import { formatSize } from '@/files/api'
-import { useKnowledgeStore } from '@/stores/knowledge'
-import { loadDocument } from '@/utils/documents'
+import { formatSize } from '@/files/format'
 
 export const KNOWLEDGE_SKILL_ID = 'knowledge'
 // 移除文档的权限类型
@@ -48,9 +47,10 @@ function findDocuments(documents: KnowledgeDocument[], names: string[]): Knowled
 }
 
 /** 技能描述中的文档目录：意图识别据此判断问题能不能在知识库中找到答案 */
-function catalog(): string {
+function catalog(host?: AgentHost): string {
+  if (!host) return ''
   try {
-    const documents = useKnowledgeStore().documents
+    const documents = host.knowledge.documents()
     if (documents.length === 0) return ''
     const names = documents.slice(0, CATALOG_DOCUMENTS).map((document) => `《${document.name}》`).join('')
     return `目前有 ${documents.length} 个文档：${names}${documents.length > CATALOG_DOCUMENTS ? '等' : ''}`
@@ -67,13 +67,17 @@ function summarizeOutcomes(outcomes: AddOutcome[]) {
   }))
 }
 
+/** 技能的简介；有宿主时附上知识库中有哪些文档 */
+function describeKnowledge(host?: AgentHost): string {
+  const documents = catalog(host)
+  return `在用户的本地知识库（用户自己放入的文档${documents ? `，${documents}` : ''}）中检索资料来回答问题，并注明出处；管理知识库：查看有哪些文档，把文件加入知识库，移除文档。`
+}
+
 export const knowledgeSkill: Skill = {
   id: KNOWLEDGE_SKILL_ID,
   name: '知识库',
-  get description() {
-    const documents = catalog()
-    return `在用户的本地知识库（用户自己放入的文档${documents ? `，${documents}` : ''}）中检索资料来回答问题，并注明出处；管理知识库：查看有哪些文档，把文件加入知识库，移除文档。`
-  },
+  description: describeKnowledge(),
+  describe: describeKnowledge,
   examples: ['根据我的资料，报销流程是什么', '知识库里有没有提到项目的截止日期', '员工手册里关于年假是怎么规定的', '把桌面上的产品说明书加入知识库', '我的知识库里有哪些文档', '把旧版合同从知识库里删掉'],
   instructions: `- 用户的问题可能在知识库的文档中有答案时（询问自己的资料、制度、项目文档、笔记、手册中的内容，或者明确说「根据我的资料」「查一下知识库」），先用 search_knowledge 检索，再根据检索到的内容回答。
 - 检索词用问题中的关键概念，可以直接用用户的问题。第一次没有找到相关内容时，换一两种说法（同义词、更具体或更宽泛的词）再检索；问题涉及几个方面时分别检索。
@@ -90,17 +94,17 @@ export const knowledgeSkill: Skill = {
         documents: z.array(z.string()).optional().describe('只在这些文档中检索：文档名（可以只写一部分）或 id'),
         limit: z.number().int().min(1).max(12).optional().describe('返回的片段数量，默认 6'),
       }),
-      execute: async ({ query, documents, limit }) => {
-        const store = useKnowledgeStore()
-        await store.ensureLoaded()
-        if (store.documents.length === 0) {
+      execute: async ({ query, documents, limit }, options) => {
+        const { knowledge } = getSkillContext(options).host
+        const all = await knowledge.list()
+        if (all.length === 0) {
           return { found: 0, message: '知识库中还没有文档：可以在 设置 → 知识库 中拖入文档，或者告诉我授权文件夹中文件的路径' }
         }
-        const scope = documents?.length ? findDocuments(store.documents, documents) : []
+        const scope = documents?.length ? findDocuments(all, documents) : []
         if (documents?.length && scope.length === 0) {
-          return { found: 0, message: `知识库中没有找到这些文档：${documents.join('、')}`, documents: store.documents.map((document) => document.name) }
+          return { found: 0, message: `知识库中没有找到这些文档：${documents.join('、')}`, documents: all.map((document) => document.name) }
         }
-        const { hits, keywordOnly } = await store.search(query, { limit: limit ?? 6, documentIds: scope.map((document) => document.id) })
+        const { hits, keywordOnly } = await knowledge.search(query, { limit: limit ?? 6, documentIds: scope.map((document) => document.id) })
         if (hits.length === 0) return { found: 0, message: '知识库中没有找到相关的内容', ...(keywordOnly ? { note: keywordOnly } : {}) }
         const display: ToolDisplay = {
           title: `知识库：找到 ${hits.length} 段相关内容`,
@@ -122,10 +126,9 @@ export const knowledgeSkill: Skill = {
     list_knowledge: tool({
       description: '列出知识库中的文档（最近加入的在前）',
       inputSchema: z.object({}),
-      execute: async () => {
-        const store = useKnowledgeStore()
-        await store.refresh()
-        return { count: store.documents.length, documents: store.documents.map(describeDocument) }
+      execute: async (_input, options) => {
+        const documents = await getSkillContext(options).host.knowledge.list({ refresh: true })
+        return { count: documents.length, documents: documents.map(describeDocument) }
       },
     }),
 
@@ -138,25 +141,18 @@ export const knowledgeSkill: Skill = {
       execute: async ({ paths, documentIds }, options) => {
         if (!paths?.length && !documentIds?.length) throw new Error('需要填写 paths 或 documentIds')
         const context = getSkillContext(options)
-        const store = useKnowledgeStore()
+        const { knowledge } = context.host
         context.setStatus?.('正在提取文字并切分…')
-        const outcomes: AddOutcome[] = paths?.length ? await store.addPaths(paths) : []
-        if (documentIds?.length) {
-          const files = []
-          for (const id of documentIds) {
-            const document = await loadDocument(id)
-            if (document) files.push({ name: document.name, arrayBuffer: () => document.data.arrayBuffer() })
-            else outcomes.push({ name: id, document: null, duplicate: false, error: `找不到文件 ${id}，它可能已经被删除` })
-          }
-          outcomes.push(...await store.addFiles(files))
-        }
+        const outcomes: AddOutcome[] = paths?.length ? await knowledge.addPaths(paths) : []
+        if (documentIds?.length) outcomes.push(...await knowledge.addDocuments(documentIds))
 
         // 等一会儿向量生成，这样接下来的检索能用上语义检索
         const added = outcomes.filter((outcome) => outcome.document && !outcome.duplicate)
+        const canEmbed = knowledge.canEmbed()
         let indexed = true
-        if (added.length && store.resolveEmbedding()) {
+        if (added.length && canEmbed) {
           context.setStatus?.('正在生成向量…')
-          indexed = await store.waitForIndexing(INDEX_WAIT)
+          indexed = await knowledge.waitForIndexing(INDEX_WAIT)
         }
         const display: ToolDisplay = {
           title: `知识库：加入了 ${added.length} 个文档`,
@@ -165,7 +161,7 @@ export const knowledgeSkill: Skill = {
         return {
           added: added.length,
           files: summarizeOutcomes(outcomes),
-          ...(added.length && !store.resolveEmbedding() ? { note: '没有配置 Embedding 模型，只能按关键词检索（可以在 设置 → 知识库 中配置）' } : {}),
+          ...(added.length && !canEmbed ? { note: '没有配置 Embedding 模型，只能按关键词检索（可以在 设置 → 知识库 中配置）' } : {}),
           ...(added.length && !indexed ? { note: '向量还在后台生成，完成前先按关键词检索' } : {}),
           display,
         }
@@ -180,9 +176,8 @@ export const knowledgeSkill: Skill = {
       }),
       execute: async ({ documents, reason }, options) => {
         const context = getSkillContext(options)
-        const store = useKnowledgeStore()
-        await store.refresh()
-        const targets = findDocuments(store.documents, documents)
+        const { knowledge } = context.host
+        const targets = findDocuments(await knowledge.list({ refresh: true }), documents)
         if (targets.length === 0) throw new Error(`知识库中没有找到这些文档：${documents.join('、')}`)
         const allowed = await context.requestPermission?.({
           kind: KNOWLEDGE_REMOVE_PERMISSION,
@@ -194,7 +189,7 @@ export const knowledgeSkill: Skill = {
           allowAlways: false,
         }) ?? false
         if (!allowed) return { removed: 0, message: '用户没有同意移除这些文档' }
-        const removed = await store.remove(targets.map((document) => document.id))
+        const removed = await knowledge.remove(targets.map((document) => document.id))
         return { removed, documents: targets.map((document) => document.name) }
       },
     }),

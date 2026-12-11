@@ -147,8 +147,13 @@ vi.mock('@/stores/tools', () => ({
 }))
 vi.mock('@/utils/documents', () => ({ loadDocument: async (id: string) => kb.attachments.get(id) }))
 
+import { createFakeHost } from '@/agent/__tests__/fake-host'
 import { KNOWLEDGE_REMOVE_PERMISSION, knowledgeSkill } from '@/agent/skills/knowledge'
+import { knowledgeHost } from '@/host/data'
 import { EMBED_BATCH, useKnowledgeStore } from '@/stores/knowledge'
+
+// 技能通过界面中的宿主使用知识库 store
+const host = createFakeHost({ knowledge: knowledgeHost })
 
 const file = (name: string, size = 8) => ({ name, arrayBuffer: async () => new ArrayBuffer(size) })
 
@@ -157,7 +162,7 @@ function hit(document: string, location: string, text: string, similarity: numbe
 }
 
 function run(name: keyof typeof knowledgeSkill.tools, input: Record<string, unknown>, context: Record<string, unknown> = {}) {
-  const options = { toolCallId: 'call', messages: [], experimental_context: { model: {}, visionModel: {}, setStatus: () => {}, ...context } } as unknown as ToolExecutionOptions
+  const options = { toolCallId: 'call', messages: [], experimental_context: { model: {}, visionModel: {}, host, setStatus: () => {}, ...context } } as unknown as ToolExecutionOptions
   return knowledgeSkill.tools[name]!.execute!(input as never, options) as Promise<Record<string, unknown>>
 }
 
@@ -284,9 +289,10 @@ describe('知识库 store', () => {
 describe('知识库技能', () => {
   it('技能描述中列出知识库中的文档，供意图识别判断', async () => {
     expect(knowledgeSkill.description).not.toContain('目前有')
+    expect(knowledgeSkill.describe!(host)).not.toContain('目前有')
     const store = useKnowledgeStore()
     await store.addFiles([file('员工手册.pdf'), file('项目计划.docx')])
-    expect(knowledgeSkill.description).toContain('目前有 2 个文档：《项目计划.docx》《员工手册.pdf》')
+    expect(knowledgeSkill.describe!(host)).toContain('目前有 2 个文档：《项目计划.docx》《员工手册.pdf》')
   })
 
   it('知识库为空时说明怎么加入文档', async () => {

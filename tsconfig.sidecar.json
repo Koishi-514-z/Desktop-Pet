@@ -1,0 +1,18 @@
+// Agent 进程（sidecar/）：在 Node.js 中运行，不加载浏览器的类型。
+// 它引用的 src/ 下的模块（Agent、技能、协议）也按 Node.js 环境检查：用到浏览器才有的 API 时这里会报错
+{
+  "extends": "@tsconfig/node24/tsconfig.json",
+  "include": ["sidecar/**/*.ts"],
+  "exclude": ["sidecar/dist/**"],
+  "compilerOptions": {
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "noUncheckedIndexedAccess": true,
+    "paths": {
+      "@/*": ["./src/*"]
+    },
+    "noEmit": true,
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.sidecar.tsbuildinfo"
+  }
+}

@@ -1,32 +1,12 @@
-import type { Rect } from '@/guide/geometry'
-import type { GuideAction } from '@/guide/plan'
+import type { ScreenGuide } from '@/guide/types'
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { setPassthroughRegions } from '@/composables/desktop'
 import { intersection } from '@/guide/geometry'
 import { useSceneStore } from '@/stores/scene'
 
-/** 屏幕上标出的一步 */
-export interface GuideMarker {
-  /** 第几步，从 1 开始 */
-  number: number
-  instruction: string
-  action: GuideAction
-  /** 要输入的文字 */
-  text?: string
-  /** 在桌宠窗口中的位置（页面坐标）；没有找到、或者不在桌宠所在的显示器上时为 null */
-  rect: Rect | null
-}
-
-export interface ScreenGuide {
-  id: string
-  goal: string
-  /** 窗口的名称 */
-  window: string
-  steps: GuideMarker[]
-  note: string
-  createdAt: number
-}
+// 类型在 guide/types.ts 中（Agent 也要用到）
+export type { GuideMarker, ScreenGuide } from '@/guide/types'
 
 /** 标注在屏幕上保留多久 */
 export const GUIDE_DURATION = 3 * 60_000

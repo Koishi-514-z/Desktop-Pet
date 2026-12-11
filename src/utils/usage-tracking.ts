@@ -1,9 +1,10 @@
 import type { EmbeddingModelMiddleware, LanguageModelMiddleware } from 'ai'
 import type { UsageSource } from '@/stores/usage'
 import { recordUsage } from '@/stores/usage'
+import { usageMiddleware } from '@/utils/language-models'
 
 /**
- * 记录模型调用的用量（见 stores/usage.ts）：以 AI SDK 中间件的形式包在模型外面（见 utils/llm.ts），
+ * 记录模型调用的用量（见 stores/usage.ts）：以 AI SDK 中间件的形式包在模型外面（见 utils/llm.ts、utils/language-models.ts），
  * 所有用到这个模型的地方（对话、意图识别、工具执行、整理记忆、主动交互、翻译等）都会自动记录，不需要逐个修改。
  * 流式输出在收到结束标记时记录；被打断、出错的请求拿不到用量，不会记录
  */
@@ -28,26 +29,7 @@ export function recordLanguageUsage(source: Omit<UsageSource, 'kind'>, usage: un
 }
 
 export function languageUsageMiddleware(source: Omit<UsageSource, 'kind'>): LanguageModelMiddleware {
-  return {
-    specificationVersion: 'v3',
-    wrapGenerate: async ({ doGenerate }) => {
-      const result = await doGenerate()
-      recordLanguageUsage(source, result.usage)
-      return result
-    },
-    wrapStream: async ({ doStream }) => {
-      const { stream, ...rest } = await doStream()
-      return {
-        ...rest,
-        stream: stream.pipeThrough(new TransformStream({
-          transform(part, controller) {
-            if (part.type === 'finish') recordLanguageUsage(source, part.usage)
-            controller.enqueue(part)
-          },
-        })),
-      }
-    },
-  }
+  return usageMiddleware((usage) => recordLanguageUsage(source, usage))
 }
 
 export function embeddingUsageMiddleware(source: Omit<UsageSource, 'kind'>): EmbeddingModelMiddleware {

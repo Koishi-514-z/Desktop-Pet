@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import { initDesktopWindow } from './composables/desktop'
+import { sidecarAgent } from './host/sidecar'
 import './css/base.css'
 
 const app = createApp(App)
@@ -22,3 +23,6 @@ for (const type of ['dragover', 'drop'] as const) {
 }
 
 initDesktopWindow()
+
+// 提前连接 Agent 进程（桌面应用中），第一次对话时不用等；没有连上时 Agent 在界面中运行
+void sidecarAgent()

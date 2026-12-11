@@ -4,9 +4,7 @@ import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
 import { formatDate } from '@/agent/utils'
-import * as api from '@/memory/api'
 import { categoryLabel } from '@/memory/types'
-import { useMemoryStore } from '@/stores/memory'
 
 export const MEMORY_SKILL_ID = 'memory'
 
@@ -38,8 +36,8 @@ export const memorySkill: Skill = {
       inputSchema: z.object({
         category: z.enum(CATEGORIES).optional().describe('只看某一类：profile 用户档案、preference 偏好习惯、relationship 关系印象、plan 计划约定、episodic 情景记忆'),
       }),
-      execute: async ({ category }) => {
-        const memories = await api.listMemories({ category, limit: 30 })
+      execute: async ({ category }, options) => {
+        const memories = await getSkillContext(options).host.memory.list({ category, limit: 30 })
         return { count: memories.length, memories: memories.map(describe) }
       },
     }),
@@ -49,10 +47,9 @@ export const memorySkill: Skill = {
       inputSchema: z.object({
         query: z.string().min(1).describe('要查找的话题，如「前任」「生日」'),
       }),
-      execute: async ({ query }) => {
-        // 只是查看，不记录访问
-        const result = await useMemoryStore().search({ text: query, keywords: query }, { touch: false })
-        return { count: result.memories.length, memories: result.memories.map(describe) }
+      execute: async ({ query }, options) => {
+        const memories = await getSkillContext(options).host.memory.search(query)
+        return { count: memories.length, memories: memories.map(describe) }
       },
     }),
 
@@ -64,7 +61,7 @@ export const memorySkill: Skill = {
       }),
       execute: async ({ ids, reason }, options) => {
         const context = getSkillContext(options)
-        const memories = await api.getMemories(ids)
+        const memories = await context.host.memory.get(ids)
         if (memories.length === 0) throw new Error('没有找到这些记忆，它们可能已经被忘掉了')
 
         const allowed = await context.requestPermission?.({
@@ -78,11 +75,7 @@ export const memorySkill: Skill = {
         }) ?? false
         if (!allowed) return { forgotten: 0, message: '用户拒绝了忘掉这些记忆' }
 
-        const count = await api.archiveMemories(memories.map((memory) => memory.id), {
-          source: 'skill',
-          batch: api.createBatchId('forget-request'),
-        })
-        useMemoryStore().markChanged()
+        const count = await context.host.memory.forget(memories.map((memory) => memory.id))
         return { forgotten: count, memories: memories.map(describe) }
       },
     }),

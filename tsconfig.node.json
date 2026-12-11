@@ -3,8 +3,8 @@
   "extends": "@tsconfig/node24/tsconfig.json",
   "include": [
     "vite.config.*",
+    "vite.sidecar.config.*",
     "vitest.config.*",
-    "vitest.eval.config.*",
     "cypress.config.*",
     "playwright.config.*",
     "eslint.config.*"

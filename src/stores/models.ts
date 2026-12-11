@@ -1,9 +1,10 @@
 import type { LanguageModel } from 'ai'
 import type { Provider } from '@/stores/providers'
+import type { ModelSpec } from '@/utils/language-models'
 import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { useProvidersStore } from '@/stores/providers'
-import { resolveLanguageModel } from '@/utils/llm'
+import { resolveLanguageModel, toModelSpec } from '@/utils/llm'
 
 /** 指定使用某个 provider 的某个模型；modelId 为空时用这个 provider 选中的模型 */
 export interface ModelChoice {
@@ -165,6 +166,23 @@ export const useModelsStore = defineStore('models', () => {
     }
   }
 
+  /** 一部分使用的模型，可以发给 Agent 进程；什么都没有配置时返回 null。协议不支持对话时抛出 */
+  function resolveSpec(role: ModelRole): ModelSpec | null {
+    const target = resolveTarget(role)
+    return target ? toModelSpec(target.provider, target.modelId) : null
+  }
+
+  /** 同 resolveSpec，但出错时返回 null */
+  function tryResolveSpec(role: ModelRole): ModelSpec | null {
+    try {
+      return resolveSpec(role)
+    }
+    catch (error) {
+      console.warn(`[models] ${ROLE_BY_ID[role].label}的模型不可用：`, error)
+      return null
+    }
+  }
+
   return {
     choices,
     choiceOf,
@@ -175,5 +193,7 @@ export const useModelsStore = defineStore('models', () => {
     resolveTarget,
     resolveModel,
     tryResolveModel,
+    resolveSpec,
+    tryResolveSpec,
   }
 })

@@ -1,4 +1,5 @@
 import type { ModelMessage } from 'ai'
+import type { AgentHost } from '@/agent/host'
 import type { PlanStep } from '@/agent/plan'
 import type { AgentResult, Skill } from '@/agent/types'
 import { ASK_USER_TOOL } from '@/agent/ask'
@@ -7,12 +8,16 @@ import { describeTimezone, formatDateTime, messageText, stringify, truncate } fr
 
 // ===== 阶段一：意图识别（只区分闲聊与任务） =====
 
-/** 技能目录：名称、简介与示例。意图识别用它判断什么算任务，工具执行阶段用它决定加载哪些技能 */
-function skillCatalog(skills: Skill[]): string {
+/**
+ * 技能目录：名称、简介与示例。意图识别用它判断什么算任务，工具执行阶段用它决定加载哪些技能。
+ * 技能的简介可以写入宿主的实时状态（describe），没有宿主时使用固定的 description
+ */
+function skillCatalog(skills: Skill[], host?: AgentHost): string {
   return skills
     .map((skill) => {
       const examples = skill.examples?.length ? `例如：${skill.examples.map((e) => `「${e}」`).join('')}` : ''
-      return `- ${skill.id}（${skill.name}）：${skill.description}${examples}`
+      const description = host && skill.describe ? skill.describe(host) : skill.description
+      return `- ${skill.id}（${skill.name}）：${description}${examples}`
     })
     .join('\n')
 }
@@ -25,11 +30,11 @@ const ROUTER_OUTPUT_FORMAT = `# 输出格式
 - skills：完成所有步骤需要的技能 id（只能是上面技能目录中的 id）。逐步检查：每一步都要有对应的技能，多个步骤用到不同技能时全部列出，不要只选第一步的技能。例如「提取这段语音的内容，并翻译成中文」拆成「转录音频中的语音」「把转录内容翻译成中文」两步，需要音频理解和文字处理两个技能；「查一下明天的天气，记到待办里」需要天气和待办两个技能。不是任务时省略。
 - complex：任务需要查阅较多内容或经过较多步骤时为 true，例如了解一个项目或文件夹的整体情况、阅读或处理多个文件、对比多个来源的信息；一两次工具调用就能完成、或者不是任务时为 false。`
 
-export function buildRouterSystemPrompt(skills: Skill[]): string {
+export function buildRouterSystemPrompt(skills: Skill[], host?: AgentHost): string {
   return `你是一个意图识别器，负责判断用户的最新消息是「普通闲聊」，还是「需要借助桌宠的技能完成的任务」；是任务时，再把它拆成几个步骤，选出完成所有步骤需要的技能，交给后面的执行模块一次加载。
 
 # 桌宠的技能
-${skillCatalog(skills)}
+${skillCatalog(skills, host)}
 
 # 判断规则
 - 需要上面的技能提供的能力（获取实时信息、读写文件、操作电脑、查资料、看屏幕或图片、记待办与提醒、管理记忆等）时是任务；闲聊、情感交流、常识问答、关于桌宠本身的提问是闲聊。
@@ -49,11 +54,11 @@ ${ROUTER_OUTPUT_FORMAT}`
 /** 图片中读出的内容最多交给意图识别的字数 */
 const IMAGE_CONTENT_CHARS = 6000
 
-export function buildImageRequestSystemPrompt(skills: Skill[]): string {
+export function buildImageRequestSystemPrompt(skills: Skill[], host?: AgentHost): string {
   return `你是一个意图识别器。用户发来了图片，图片中的内容已经读出来了。请判断：用户是不是要你按照图片中的内容，借助桌宠的技能去完成某项任务。
 
 # 桌宠的技能
-${skillCatalog(skills)}
+${skillCatalog(skills, host)}
 
 # 判断规则
 - 图片就是用户写给你的要求或指令（如「帮我写一份 Word 文档……」「把下面这些事记到待办里」），而用户没有另外说明要做什么，或者用户说了「按图片里的要求做」「照这个做」之类的话：是任务。
@@ -132,6 +137,8 @@ export interface ExecutorPromptOptions {
   canAskUser?: boolean
   /** 这一轮交给模型的消息，生成技能的使用说明时参考 */
   messages?: ModelMessage[]
+  /** 宿主：技能的使用说明与简介可以写入宿主的当前状态（如授权的文件夹）；使用说明是函数的技能必须提供 */
+  host?: AgentHost
 }
 
 /** 参数不明确时：能提问就用 ask_user 问用户，回答后继续；不能提问时说明还缺少什么 */
@@ -209,16 +216,20 @@ function requestSection(options: { now: Date, maxSteps?: number, complex: boolea
  * 服务商会缓存与之前的请求相同的开头（提示词缓存），不变的部分放在前面，多次请求之间才能命中
  */
 export function buildExecutorSystemPrompt(skills: Skill[], options: ExecutorPromptOptions = {}): string {
-  const { now = new Date(), steps = [], background = '', others = [], maxSteps, complex = false, canAskUser = false, messages = [] } = options
+  const { now = new Date(), steps = [], background = '', others = [], maxSteps, complex = false, canAskUser = false, messages = [], host } = options
   const skillSections = skills.length
     ? skills
         .map((skill) => {
-          const instructions = typeof skill.instructions === 'function' ? skill.instructions({ messages }) : skill.instructions
+          let instructions = skill.instructions
+          if (typeof instructions === 'function') {
+            if (!host) throw new Error(`技能 ${skill.id} 的使用说明需要宿主`)
+            instructions = instructions({ messages, host })
+          }
           return `## ${skill.name}（${skill.id}）\n${instructions.trim()}`
         })
         .join('\n\n')
     : '（还没有加载任何技能）'
-  const otherSection = others.length ? `# 可以加载的技能\n${skills.length ? LOAD_MORE_GUIDE : LOAD_FIRST_GUIDE}\n${skillCatalog(others)}` : ''
+  const otherSection = others.length ? `# 可以加载的技能\n${skills.length ? LOAD_MORE_GUIDE : LOAD_FIRST_GUIDE}\n${skillCatalog(others, host)}` : ''
 
   return [
     EXECUTOR_INTRO,

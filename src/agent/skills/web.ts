@@ -2,9 +2,6 @@ import type { Skill, ToolDisplay } from '@/agent/types'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
-import { useToolsStore } from '@/stores/tools'
-import { fetchPage } from '@/web/page'
-import { webSearch } from '@/web/search'
 
 export const WEB_SKILL_ID = 'web'
 
@@ -29,8 +26,8 @@ export const webSkill: Skill = {
         limit: z.number().int().min(1).max(10).optional().describe('返回结果的数量，默认 6'),
       }),
       execute: async ({ query, limit }, options) => {
-        const { abortSignal } = getSkillContext(options)
-        const response = await webSearch(query, useToolsStore().search, { limit, signal: abortSignal })
+        const { host, abortSignal } = getSkillContext(options)
+        const response = await host.web.search(query, { limit, signal: abortSignal })
         if (response.results.length === 0) return { count: 0, message: '没有搜索到结果，可以换个搜索词' }
 
         const display: ToolDisplay = {
@@ -52,8 +49,8 @@ export const webSkill: Skill = {
         url: z.string().min(1).describe('网页的完整链接'),
       }),
       execute: async ({ url }, options) => {
-        const { abortSignal } = getSkillContext(options)
-        const page = await fetchPage(url, { maxChars: PAGE_MAX_CHARS, signal: abortSignal })
+        const { host, abortSignal } = getSkillContext(options)
+        const page = await host.web.fetchPage(url, { maxChars: PAGE_MAX_CHARS, signal: abortSignal })
         return {
           url: page.url,
           title: page.title,

@@ -1,11 +1,10 @@
 import type { ToolExecutionOptions } from 'ai'
-import type { ScriptInfo, ScriptResult } from '@/files/api'
+import type { RunCodeRequest, RunScriptRequest, ScriptInfo, ScriptResult } from '@/files/types'
 import type { Skill, SkillContext, ToolDisplay } from '@/agent/types'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
-import * as files from '@/files/api'
-import { useToolsStore } from '@/stores/tools'
+import { describeRoots } from '@/agent/skills/files'
 
 export const SCRIPTS_SKILL_ID = 'scripts'
 
@@ -45,7 +44,7 @@ export function createRunId(): string {
 export async function runWithCancel<T = ScriptResult>(context: SkillContext, runId: string, run: () => Promise<T>): Promise<T> {
   const signal = context.abortSignal
   if (signal?.aborted) throw new Error('已取消')
-  const onAbort = () => void files.cancelScript(runId)
+  const onAbort = () => void context.host.scripts.cancel(runId)
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
     return await run()
@@ -93,7 +92,6 @@ async function confirmAndRun(
 ) {
   const { info, runId, args, reason, inline } = request
   const context = getSkillContext(options)
-  const store = useToolsStore()
 
   const allowed = await context.requestPermission?.({
     kind: SCRIPT_RUN_PERMISSION,
@@ -118,7 +116,7 @@ async function confirmAndRun(
 
   context.setStatus?.(`正在运行${inline ? joinLabel('', info.kind) : `「${info.name}」`}…（最长 ${info.timeoutSeconds} 秒）`)
   const result = await runWithCancel(context, runId, run)
-  store.recordScriptRun(info, args, result)
+  context.host.scripts.record(info, args, result)
 
   const summary = describeResult(result)
   const display: ToolDisplay = {
@@ -136,16 +134,13 @@ export const scriptsSkill: Skill = {
   name: '运行脚本',
   description: '运行脚本或一段代码（Python、JavaScript、PowerShell、批处理、Shell）并查看输出：可以运行用户授权的文件夹中的脚本文件，也可以直接运行临时写的代码来完成计算、批量处理文件、查询系统信息等任务；每次运行前都需要用户同意。',
   examples: ['运行一下桌面上的 backup.py', '帮我执行下载文件夹里的 build.bat', '用 node 跑一下 test.js 看看报错', '用 Python 统计一下下载文件夹里各类文件的数量', '查一下我电脑每个磁盘还剩多少空间'],
-  instructions: () => {
-    const store = useToolsStore()
-    const roots = store.fileRoots.length
-      ? store.fileRoots.map((root) => `  - ${root.name}：${root.path}`).join('\n')
-      : '  （用户还没有授权任何文件夹，请告诉用户在 设置 → 工具 中添加）'
-    const runtimes = store.scriptRuntimes.length
-      ? store.scriptRuntimes.map((runtime) => `  - ${runtime.kind}：${runtime.path ?? '没有安装，无法运行'}`).join('\n')
+  instructions: ({ host }) => {
+    const scriptRuntimes = host.scripts.runtimes()
+    const runtimes = scriptRuntimes.length
+      ? scriptRuntimes.map((runtime) => `  - ${runtime.kind}：${runtime.path ?? '没有安装，无法运行'}`).join('\n')
       : '  （未知）'
     return `- 授权的文件夹：
-${roots}
+${describeRoots(host.files.roots())}
 - 本机的解释器：
 ${runtimes}
 - 运行已有的脚本文件用 run_script：脚本必须在授权的文件夹（及其子文件夹）中，支持 .py（Python）、.js / .mjs / .cjs（Node.js）、.ps1（PowerShell）、.bat / .cmd（批处理）、.sh（Bash）。路径使用完整路径，也可以用授权文件夹的名称开头，如「桌面/backup.py」。不能运行 exe 等程序。
@@ -168,20 +163,20 @@ ${runtimes}
         reason: z.string().min(1).describe('向用户说明为什么要运行这个脚本、会做什么，一句话'),
       }),
       execute: async ({ path, args, workingDir, timeoutSeconds, reason }, options) => {
-        const store = useToolsStore()
-        const request: files.RunScriptRequest = {
+        const { files, scripts } = getSkillContext(options).host
+        const request: RunScriptRequest = {
           runId: createRunId(),
-          path: store.resolvePath(path),
+          path: files.resolvePath(path),
           args: args ?? [],
-          ...(workingDir ? { workingDir: store.resolvePath(workingDir) } : {}),
+          ...(workingDir ? { workingDir: files.resolvePath(workingDir) } : {}),
           ...(timeoutSeconds ? { timeoutSeconds } : {}),
         }
         // 先检查脚本（路径、类型、解释器），检查不通过时直接报错，不请求同意
-        const info = await files.inspectScript(store.rootPaths, request)
+        const info = await scripts.inspectScript(request)
         return confirmAndRun(
           options,
           { info, runId: request.runId, args: request.args ?? [], reason, inline: false },
-          () => files.runScript(store.rootPaths, request),
+          () => scripts.runScript(request),
         )
       },
     }),
@@ -197,20 +192,20 @@ ${runtimes}
         reason: z.string().min(1).describe('向用户说明这段代码要做什么，一句话'),
       }),
       execute: async ({ language, code, args, workingDir, timeoutSeconds, reason }, options) => {
-        const store = useToolsStore()
-        const request: files.RunCodeRequest = {
+        const { files, scripts } = getSkillContext(options).host
+        const request: RunCodeRequest = {
           runId: createRunId(),
           language,
           code,
           args: args ?? [],
-          ...(workingDir ? { workingDir: store.resolvePath(workingDir) } : {}),
+          ...(workingDir ? { workingDir: files.resolvePath(workingDir) } : {}),
           ...(timeoutSeconds ? { timeoutSeconds } : {}),
         }
-        const info = await files.inspectCode(store.rootPaths, request)
+        const info = await scripts.inspectCode(request)
         return confirmAndRun(
           options,
           { info, runId: request.runId, args: request.args ?? [], reason, inline: true },
-          () => files.runCode(store.rootPaths, request),
+          () => scripts.runCode(request),
         )
       },
     }),

@@ -1,3 +1,4 @@
+import type { ClipTranscript } from '@/audio/transcribe'
 import type { Provider } from '@/stores/providers'
 import { createElevenLabs } from '@ai-sdk/elevenlabs'
 import { createOpenAI } from '@ai-sdk/openai'
@@ -11,17 +12,12 @@ import { addHook } from '@/utils/hooks'
 import { recordUsage } from '@/stores/usage'
 import { wavDurationSeconds } from '@/utils/usage-tracking'
 
+export type { ClipTranscript } from '@/audio/transcribe'
+
 // 识别一句话的超时时间：请求一直没有返回时放弃这一句，免得后面的话都被卡住
 const TRANSCRIBE_TIMEOUT = 30_000
 // 转录音频文件中切出的一段（约一分钟）的超时时间
 const CLIP_TIMEOUT = 90_000
-
-/** 一段录音的转录结果；segments 的时间相对于这段录音的开头（秒） */
-export interface ClipTranscript {
-  provider: string
-  text: string
-  segments: { text: string, start: number, end: number }[]
-}
 
 // 根据 provider 配置的协议类型，创建对应的 AI SDK 语音识别模型实例
 function resolveTranscriptionModel(provider: Provider) {

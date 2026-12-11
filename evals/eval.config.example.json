@@ -1,9 +1,0 @@
-{
-  "model": {
-    "protocol": "openai",
-    "baseUrl": "https://api.deepseek.com/v1",
-    "apiKey": "在这里填上 API Key",
-    "model": "deepseek-chat"
-  },
-  "routerModel": null
-}

@@ -1,6 +1,6 @@
 import type { ToolExecutionOptions } from 'ai'
 import type { Skill, ToolDisplay } from '@/agent/types'
-import type { StoredReport } from '@/research/store'
+import type { StoredReport } from '@/research/types'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
@@ -8,10 +8,6 @@ import { filesSkill } from '@/agent/skills/files'
 import { officeSkill } from '@/agent/skills/office'
 import { markdownToHtml } from '@/research/markdown'
 import { PAGE_CHARS, runResearch } from '@/research/run'
-import { createReportId, loadReport, storeReport } from '@/research/store'
-import { useToolsStore } from '@/stores/tools'
-import { fetchPage } from '@/web/page'
-import { webSearch } from '@/web/search'
 
 export const RESEARCH_SKILL_ID = 'research'
 
@@ -65,8 +61,8 @@ export const researchSkill: Skill = {
       }),
       execute: async ({ topic, focus, depth, language, saveTo }, options) => {
         const context = getSkillContext(options)
-        const settings = useToolsStore().search
-        if (settings.provider === 'none') throw new Error('深度研究需要网页搜索服务，还没有配置：请在 设置 → 工具 中选择搜索服务')
+        const { web, research } = context.host
+        if (!web.canSearch()) throw new Error('深度研究需要网页搜索服务，还没有配置：请在 设置 → 工具 中选择搜索服务')
 
         const result = await runResearch({
           model: context.model,
@@ -74,14 +70,13 @@ export const researchSkill: Skill = {
           ...(focus?.length ? { focus } : {}),
           ...(depth ? { depth } : {}),
           ...(language ? { language } : {}),
-          search: (query, signal) => webSearch(query, settings, { limit: SEARCH_RESULTS, signal }),
-          fetchPage: (url, signal) => fetchPage(url, { maxChars: PAGE_CHARS, signal }),
+          search: (query, signal) => web.search(query, { limit: SEARCH_RESULTS, signal }),
+          fetchPage: (url, signal) => web.fetchPage(url, { maxChars: PAGE_CHARS, signal }),
           abortSignal: context.abortSignal,
           onStatus: (status) => context.setStatus?.(status),
         })
 
-        const report: StoredReport = { id: createReportId(), title: result.title, topic, markdown: result.markdown, createdAt: Date.now() }
-        await storeReport(report)
+        const report = await research.saveReport({ title: result.title, topic, markdown: result.markdown })
         let saved: Record<string, unknown> | undefined
         if (saveTo) {
           try {
@@ -126,7 +121,7 @@ export const researchSkill: Skill = {
         reason: z.string().min(1).describe('向用户说明为什么保存这个文件，一句话'),
       }),
       execute: async ({ reportId, path, overwrite, reason }, options) => {
-        const report = await loadReport(reportId)
+        const report = await getSkillContext(options).host.research.loadReport(reportId)
         if (!report) throw new Error(reportId ? `找不到报告 ${reportId}（只保留最近的 20 份）` : '还没有深度研究的报告')
         return saveReportFile(report, path, reason, overwrite, options)
       },

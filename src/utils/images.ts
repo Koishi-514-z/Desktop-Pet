@@ -1,26 +1,12 @@
+import type { ImageRef, StoredImage } from '@/utils/attachments'
 import { reactive } from 'vue'
 import { IMAGES_STORE, withStore as withDbStore } from '@/utils/db'
 
 /**
  * 对话中的图片：数据保存在 IndexedDB 中（localStorage 容量太小，放不下截图），
- * 消息里只记录图片 id 与尺寸。
+ * 消息里只记录图片 id 与尺寸。类型在 attachments.ts 中（Agent 也要用到）
  */
-export interface StoredImage {
-  id: string
-  /** 图片的 data URL */
-  dataUrl: string
-  mediaType: string
-  width: number
-  height: number
-  createdAt: number
-}
-
-/** 消息中引用的图片 */
-export interface ImageRef {
-  id: string
-  width: number
-  height: number
-}
+export type { ImageRef, StoredImage } from '@/utils/attachments'
 
 // 发送给模型前，图片最长边超过该值时会被缩小
 const MAX_SIDE = 2048

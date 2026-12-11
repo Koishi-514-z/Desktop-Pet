@@ -1,6 +1,9 @@
+import type { WebPage } from '@/web/types'
 import { Readability } from '@mozilla/readability'
 import { isTauri } from '@/composables/desktop'
 import { httpFetch } from '@/utils/http'
+
+export type { WebPage } from '@/web/types'
 
 // 网页正文默认最多保留的字数
 const DEFAULT_MAX_CHARS = 16_000
@@ -10,19 +13,6 @@ const MAX_BYTES = 5 * 1024 * 1024
 const MAX_REDIRECTS = 5
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
-
-export interface WebPage {
-  /** 最终的网址（跟随重定向后） */
-  url: string
-  title: string
-  siteName?: string
-  byline?: string
-  publishedTime?: string
-  /** 正文 */
-  text: string
-  truncated: boolean
-  totalChars: number
-}
 
 /** IPv4 地址是否属于本机、局域网或保留地址 */
 function isPrivateIPv4(host: string): boolean {

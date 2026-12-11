@@ -3,7 +3,6 @@ import type { NormalizedBox } from '@/guide/geometry'
 import type { Mark } from '@/guide/marks'
 import { generateText } from 'ai'
 import { errorMessage, parseJsonObject } from '@/agent/utils'
-import { cropImage } from '@/guide/canvas'
 import { normalizeBox, NORMALIZED } from '@/guide/geometry'
 import { describeMarks } from '@/guide/marks'
 
@@ -153,11 +152,12 @@ export function cropAround(box: NormalizedBox): NormalizedBox {
 }
 
 /**
- * 只能估计位置时，裁出目标附近放大后再找一次，得到更准确的框。没有找到或回答无法解析时返回原来的框
+ * 只能估计位置时，裁出目标附近放大后再找一次，得到更准确的框。没有找到或回答无法解析时返回原来的框。
+ * crop 裁出截图的一部分并放大（需要画布，由宿主提供，见 guide/canvas.ts 的 cropImage）
  */
 export async function refineBox(
   options: { model: LanguageModel, image: string, box: NormalizedBox, instruction: string, abortSignal?: AbortSignal },
-  crop: typeof cropImage = cropImage,
+  crop: (image: string, box: NormalizedBox) => Promise<string>,
 ): Promise<NormalizedBox> {
   const region = cropAround(options.box)
   try {

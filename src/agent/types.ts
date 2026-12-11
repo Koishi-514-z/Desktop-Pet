@@ -1,14 +1,16 @@
 import type { LanguageModel, ModelMessage, ToolSet } from 'ai'
+import type { AgentHost } from '@/agent/host'
 import type { PlanStep } from '@/agent/plan'
-import type { AudioRef } from '@/utils/audios'
-import type { ImageRef } from '@/utils/images'
+import type { AudioRef, ImageRef } from '@/utils/attachments'
 
 /**
  * 生成技能使用说明时的上下文：工具执行阶段每一轮都会重新生成，messages 为这一轮交给模型的消息
- * （对话与之前几轮的工具调用），技能可以据此只附上需要的内容（如只附上要处理的文件类型的示例代码）
+ * （对话与之前几轮的工具调用），技能可以据此只附上需要的内容（如只附上要处理的文件类型的示例代码）；
+ * host 用于写入宿主的当前状态（如授权的文件夹、本机的解释器）
  */
 export interface InstructionContext {
   messages: ModelMessage[]
+  host: AgentHost
 }
 
 /**
@@ -25,13 +27,18 @@ export interface Skill {
   id: string
   /** 展示给用户的名称 */
   name: string
-  /** 技能能处理哪些请求，供意图识别使用，越具体越好 */
+  /** 技能能处理哪些请求，供意图识别使用，越具体越好；也会显示在设置等界面上 */
   description: string
+  /**
+   * 技能目录（意图识别与执行模块看到的）中使用的描述，可以写入宿主的实时状态（如知识库中有哪些文档）；
+   * 省略时使用 description
+   */
+  describe?: (host: AgentHost) => string
   /** 典型的用户说法，帮助意图识别 */
   examples?: string[]
   /** 技能被激活后注入给工具执行阶段 LLM 的使用说明 */
   /** 也可以是函数，在执行时生成（如写入当前授权访问的文件夹） */
-  instructions: string | ((context?: InstructionContext) => string)
+  instructions: string | ((context: InstructionContext) => string)
   /** 技能提供的工具，工具名在所有技能之间必须唯一；多个技能可以共用同一个工具对象（如 read_file） */
   tools: ToolSet
 }
@@ -58,12 +65,16 @@ export interface RouteDecision {
 
 /**
  * 工具执行时可以通过 experimental_context 拿到的上下文，
- * 使用 getSkillContext(options) 获取。例如工具内部需要再调用一次 LLM 时使用其中的 model。
+ * 使用 getSkillContext(options) 获取。例如工具内部需要再调用一次 LLM 时使用其中的 model，
+ * 访问本机文件、待办、记忆等外部能力时使用 host（技能不直接引用 store、Tauri 或浏览器 API）。
  */
 export interface SkillContext extends SkillHost {
   model: LanguageModel
   /** 用于理解图片的模型，未单独配置时与 model 相同 */
   visionModel: LanguageModel
+  /** 用于听音频的模型，未单独配置时与 model 相同 */
+  audioModel: LanguageModel
+  host: AgentHost
   abortSignal?: AbortSignal
 }
 
@@ -193,8 +204,12 @@ export type AgentEvent =
 
 export interface AgentRunOptions extends SkillHost {
   model: LanguageModel
+  /** 技能使用的外部能力（本机文件、待办、记忆等），见 host.ts */
+  host: AgentHost
   /** 用于理解图片的模型，省略时使用 model */
   visionModel?: LanguageModel
+  /** 用于听音频的模型，省略时使用 model */
+  audioModel?: LanguageModel
   /** 意图识别（区分闲聊与任务）使用的模型，建议用便宜快速的小模型；省略时使用 model */
   routerModel?: LanguageModel
   /** 对话上下文（不含系统提示词），最后一条应为用户的最新消息 */

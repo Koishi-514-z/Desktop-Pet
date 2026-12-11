@@ -1,7 +1,7 @@
 /**
  * 原子动作的类型与轨迹工具（动作定义见 atomic-motion-library.ts，播放器见 atomic-motions.ts）
  *
- * 一个原子动作由主要参数（tracks）与辅助参数（accents）的轨迹组成。
+ * 一个原子动作由主要参数（tracks）与辅助参数（accents）的轨迹组成，可以再加上保持阶段的微动（sustain）。
  * 辅助参数只做陪衬（如点头时身体跟着前倾），一律叠加，也不参与动作之间的打断。
  * 主要参数的每条轨迹是下面两种之一：
  * - 叠加（直接写成函数）：在参数原有的值上加偏移量。适合中立值为 0 的参数，
@@ -60,6 +60,9 @@ export interface SetTrack {
 /** 叠加轨迹（函数，返回强度为 1 时的偏移量）或覆盖轨迹 */
 export type Track = Curve | SetTrack
 
+/** 保持阶段的微动：从保持开始经过的时间（毫秒）→ 偏移量（强度为 1 时），一律叠加 */
+export type SustainCurve = (time: number, context: TrackContext) => number
+
 export type AtomicMotionCategory = 'head' | 'eyes' | 'gaze' | 'mouth' | 'body' | 'compound'
 
 export const ATOMIC_MOTION_CATEGORIES: { id: AtomicMotionCategory, label: string }[] = [
@@ -89,6 +92,11 @@ export interface AtomicMotionDefinition {
    * 只叠加、不参与打断，所以不会因为一点陪衬的动作打断别的动作
    */
   accents?: Record<string, Curve>
+  /**
+   * 保持阶段的微动：参数 id → 叠加的偏移量。停在最后的姿态时仍轻轻地动（视线游移、身子微晃），
+   * 不至于僵住；保持时间为 Infinity 时一直动下去。须从 0 开始（见 wave），恢复时从当时的姿态开始
+   */
+  sustain?: Record<string, SustainCurve>
 }
 
 // ===== 轨迹工具 =====
@@ -129,6 +137,22 @@ export function keyframes(frames: Keyframe[]): (progress: number) => number {
   }
 }
 
+/**
+ * 按毫秒写的关键帧：total 为动作的时长，每帧的时间换算成进度（播放时间被拉伸时一起拉伸）。
+ * 最后一帧之后保持最后的值，所以各条轨迹不必都写到 total
+ */
+export function timeline(total: number, frames: Keyframe[]): (progress: number) => number {
+  return keyframes(frames.map(([time, value, ease]): Keyframe => [time / total, value, ease]))
+}
+
+/**
+ * 保持阶段的轻微摆动（见 AtomicMotionDefinition.sustain）：振幅 amplitude、周期 period（毫秒）的正弦波，
+ * 开始的 fade 毫秒内从 0 渐入，与保持前的姿态衔接时不跳变。phase 为初相（弧度），几个参数错开相位动起来更自然
+ */
+export function wave(amplitude: number, period: number, phase = 0, fade = 800): SustainCurve {
+  return (time) => amplitude * easeInOutSine(Math.min(time / fade, 1)) * Math.sin(2 * Math.PI * time / period + phase)
+}
+
 /** 摆到一个姿势：0 → 1，快起慢停（之后由保持、恢复两段接手） */
 export const toPose = keyframes([[0, 0], [1, 1]])
 
@@ -157,98 +181,4 @@ export const PARAM_R_SIDE = -1 as const
 /** 只在 side 为 which 的一侧生效，另一侧为 0（用于单眼、单侧眉毛） */
 export function onSide(which: 1 | -1, curve: Curve): Curve {
   return (p, context) => (context.side === which ? curve(p, context) : 0)
-}
-
-// ===== 组合动作 =====
-
-/** 组合动作中的一个原子动作 */
-export interface CompoundPart {
-  motion: AtomicMotionDefinition
-  /** 比组合动作开始晚多少毫秒开始，默认 0 */
-  delay?: number
-  /** 这个动作的强度（同 AtomicMotionOptions.intensity），默认 1 */
-  intensity?: number
-  /** 方向是否与组合动作相反（如头往一侧转、身体往另一侧转），默认相同 */
-  mirror?: boolean
-}
-
-export interface CompoundOptions {
-  label: string
-  /** 组合动作的保持时间（毫秒），各原子动作自己的保持时间不再生效 */
-  hold?: number
-  recovery: number
-  /** 组合动作的时长（毫秒），默认为最后一个原子动作做完的时间 */
-  duration?: number
-}
-
-const isSetTrack = (track: Track): track is SetTrack => typeof track !== 'function'
-
-/**
- * 把几个原子动作按各自的开始时间、强度、方向合成一个动作（分类为 compound），用法与普通动作完全相同：
- * - 每个原子动作按自己的时长做完后停在最后的姿态，直到组合动作的保持结束，再一起恢复；
- * - 同一个参数的叠加轨迹与辅助参数相加；只要在某个原子动作中是主要参数，在组合动作中也是主要参数（参与打断）；
- * - 同一个参数不能有两条覆盖轨迹（两个目标值无法同时满足），定义时直接报错
- */
-export function combine(options: CompoundOptions, parts: CompoundPart[]): AtomicMotionDefinition {
-  const duration = options.duration
-    ?? Math.max(...parts.map(({ motion, delay = 0 }) => delay + motion.duration))
-
-  // 把组合动作的进度与上下文换算成某个原子动作自己的进度与上下文
-  const local = (part: CompoundPart) => {
-    const { motion, delay = 0, intensity = 1, mirror = false } = part
-    const scale = (curve: Curve): Curve => (p, context) => {
-      const time = p * duration - delay
-      if (time <= 0) return 0
-      const progress = Math.min(time / motion.duration, 1)
-      const fadeIn = motion.fadeIn ? easeInOutSine(Math.min(time / motion.fadeIn, 1)) : 1
-      const side = mirror ? (-context.side as 1 | -1) : context.side
-      return curve(progress, { ...context, side, elapsed: progress * motion.duration }) * intensity * fadeIn
-    }
-    // 覆盖轨迹的目标值不随强度缩放，只缩放权重
-    const target = (curve: Curve): Curve => (p, context) => {
-      const progress = Math.min(Math.max(p * duration - delay, 0) / motion.duration, 1)
-      const side = mirror ? (-context.side as 1 | -1) : context.side
-      return curve(progress, { ...context, side, elapsed: progress * motion.duration })
-    }
-    return { scale, target }
-  }
-
-  const sets: Record<string, SetTrack> = {}
-  const primary = new Set<string>()
-  const offsets: Record<string, Curve[]> = {}
-  const addOffset = (id: string, curve: Curve) => (offsets[id] ??= []).push(curve)
-
-  for (const part of parts) {
-    const { scale, target } = local(part)
-    for (const [id, track] of Object.entries(part.motion.tracks)) {
-      if (isSetTrack(track)) {
-        if (sets[id]) throw new Error(`组合动作「${options.label}」中 ${id} 有两条覆盖轨迹`)
-        sets[id] = { set: target(track.set), weight: scale(track.weight) }
-      }
-      else {
-        primary.add(id)
-        addOffset(id, scale(track))
-      }
-    }
-    for (const [id, accent] of Object.entries(part.motion.accents ?? {})) addOffset(id, scale(accent))
-  }
-
-  const sum = (curves: Curve[]): Curve => (p, context) => curves.reduce((total, curve) => total + curve(p, context), 0)
-  const tracks: Record<string, Track> = { ...sets }
-  const accents: Record<string, Curve> = {}
-  for (const [id, curves] of Object.entries(offsets)) {
-    // 覆盖轨迹所在的参数上的叠加量放进辅助参数（先覆盖再叠加）
-    if (primary.has(id) && !sets[id]) tracks[id] = sum(curves)
-    else accents[id] = sum(curves)
-  }
-
-  return {
-    label: options.label,
-    category: 'compound',
-    duration,
-    hold: options.hold ?? 0,
-    recovery: options.recovery,
-    tracks,
-    accents,
-  }
 }

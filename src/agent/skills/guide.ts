@@ -1,18 +1,13 @@
 import type { Skill, ToolDisplay } from '@/agent/types'
 import type { Rect } from '@/guide/geometry'
-import type { GuideMarker } from '@/stores/guide'
+import type { GuideMarker } from '@/guide/types'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
 import { SCREEN_CAPTURE_PERMISSION } from '@/agent/skills/screen'
-import { pageGeometry } from '@/composables/desktop'
-import { drawMarks } from '@/guide/canvas'
 import { intersection, normalizedToScreen, screenToPage } from '@/guide/geometry'
 import { buildMarks } from '@/guide/marks'
 import { ACTION_LABELS, planGuide, refineBox } from '@/guide/plan'
-import { useGuideStore } from '@/stores/guide'
-import { addImage } from '@/utils/images'
-import { getTargetWindow, inspectWindow } from '@/utils/screen'
 
 export const GUIDE_SKILL_ID = 'guide'
 
@@ -50,9 +45,9 @@ export const guideSkill: Skill = {
       }),
       execute: async ({ reason, goal, done }, options) => {
         const context = getSkillContext(options)
-        const { abortSignal } = context
+        const { abortSignal, host } = context
 
-        const target = await getTargetWindow()
+        const target = await host.screen.targetWindow()
         if (!target) throw new Error('没有找到可以查看的窗口：用户可能还没有打开其他程序，或者窗口都已最小化')
         const windowName = target.appName && !target.title.includes(target.appName) ? `${target.title}（${target.appName}）` : target.title
 
@@ -68,9 +63,9 @@ export const guideSkill: Skill = {
         if (!allowed) return { allowed: false, window: windowName, message: '用户拒绝了查看屏幕的请求，没有截图' }
 
         context.setStatus?.('正在查看屏幕…')
-        const inspection = await inspectWindow(target.id)
+        const inspection = await host.screen.inspect(target.id)
         const windowRect: Rect = { x: inspection.x, y: inspection.y, width: inspection.width, height: inspection.height }
-        const image = await addImage(inspection.image)
+        const image = await host.images.add(inspection.image)
         context.attachImages?.([image])
 
         // 界面元素与文字编号标在截图上，模型按编号选择
@@ -78,7 +73,7 @@ export const guideSkill: Skill = {
         let marked = inspection.image
         if (marks.length) {
           try {
-            marked = await drawMarks(inspection.image, marks, windowRect)
+            marked = await host.guide.drawMarks(inspection.image, marks, windowRect)
           }
           catch (error) {
             console.warn('[guide] 在截图上标注编号失败：', error)
@@ -91,12 +86,14 @@ export const guideSkill: Skill = {
         const first = plan.steps[0]
         if (first?.box) {
           context.setStatus?.('正在精确定位…')
-          first.box = await refineBox({ model: context.visionModel, image: inspection.image, box: first.box, instruction: first.instruction, abortSignal })
+          first.box = await refineBox(
+            { model: context.visionModel, image: inspection.image, box: first.box, instruction: first.instruction, abortSignal },
+            host.guide.crop,
+          )
         }
 
         // 换算到桌宠窗口中：不在这块显示器上的不标注
-        const geometry = await pageGeometry()
-        const viewport: Rect = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }
+        const { geometry, viewport } = await host.guide.overlay()
         const located = plan.steps.map((step, index) => {
           const mark = step.mark ? marks[step.mark - 1] : undefined
           const screen = mark?.rect ?? (step.box ? normalizedToScreen(step.box, windowRect) : null)
@@ -112,12 +109,11 @@ export const guideSkill: Skill = {
           return { marker, found: !!screen, method }
         })
 
-        const guideStore = useGuideStore()
         if (located.length) {
-          guideStore.show({ id: `guide-${Date.now()}`, goal, window: windowName, steps: located.map((item) => item.marker), note: plan.note, createdAt: Date.now() })
+          host.guide.show({ id: `guide-${Date.now()}`, goal, window: windowName, steps: located.map((item) => item.marker), note: plan.note, createdAt: Date.now() })
         }
         else {
-          guideStore.dismiss()
+          host.guide.dismiss()
         }
 
         const shown = located.filter((item) => item.marker.rect).length
@@ -151,8 +147,8 @@ export const guideSkill: Skill = {
     clear_screen_guide: tool({
       description: '清除屏幕上的指引标注',
       inputSchema: z.object({}),
-      execute: async () => {
-        useGuideStore().dismiss()
+      execute: async (_input, options) => {
+        getSkillContext(options).host.guide.dismiss()
         return { cleared: true }
       },
     }),

@@ -1,9 +1,7 @@
-import { invoke } from '@tauri-apps/api/core'
-import { isTauri } from '@/composables/desktop'
-
 /**
- * 系统诊断（Rust 端见 src-tauri/src/diagnostics.rs）：读取系统状态，并整理成交给模型分析的简明摘要——
+ * 系统诊断（Rust 端见 src-tauri/src/diagnostics.rs）：把系统状态整理成交给模型分析的简明摘要——
  * 换算单位、每项指标挑出占用最多的几个程序、按阈值标出明显的异常，模型据此推断原因。
+ * 读取系统状态的封装在宿主中（src/host/system.ts）
  */
 
 export interface ProcessGroup {
@@ -33,11 +31,6 @@ export interface SystemSnapshot {
   battery: { percent: number | null, pluggedIn: boolean, charging: boolean, remainingSeconds: number | null, saver: boolean } | null
   processCount: number
   processes: ProcessGroup[]
-}
-
-export async function getSystemSnapshot(): Promise<SystemSnapshot> {
-  if (!isTauri) throw new Error('系统诊断需要在桌面应用中使用')
-  return invoke('diagnostics_snapshot')
 }
 
 // ===== 格式化 =====

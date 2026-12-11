@@ -1,50 +1,14 @@
-import type { ModelMessage } from 'ai'
-import { messageText } from '@/agent/utils'
+import type { AudioRef, StoredAudio, Transcript } from '@/utils/attachments'
 import { AUDIOS_STORE, withStore } from '@/utils/db'
 
 /**
  * 对话中的音频文件（「音频理解」技能）：数据保存在 IndexedDB 中，消息里只记录 id、文件名与时长，
  * 并以「【附音频：id｜文件名｜时长】」的标记告诉模型。转录结果也保存在这里，追问时不用重新转录。
+ * 标记的生成与解析是纯函数，见 audio-markers.ts（Agent 直接使用）
  */
-
-/**
- * 「音频理解」技能的 id。定义在这里而不是技能文件中：Agent 的入口按消息中的音频标记预先加载这个技能，
- * 从技能文件引用会形成循环依赖（技能 → agent store → 技能列表）
- */
-export const AUDIO_SKILL_ID = 'audio'
-
-/** 转录出的一段话，时间以秒计 */
-export interface TranscriptSegment {
-  start: number
-  end: number
-  text: string
-}
-
-export interface Transcript {
-  /** 用哪个语音识别服务转录的 */
-  provider: string
-  segments: TranscriptSegment[]
-}
-
-export interface StoredAudio {
-  id: string
-  name: string
-  mediaType: string
-  size: number
-  /** 时长（秒），无法获取时为 0 */
-  duration: number
-  data: Blob
-  createdAt: number
-  transcript?: Transcript
-}
-
-/** 消息中引用的音频 */
-export interface AudioRef {
-  id: string
-  name: string
-  duration: number
-  size: number
-}
+export { AUDIO_SKILL_ID, audioMarkers, findLatestAudioIds, formatDuration, parseAudioIds } from '@/utils/audio-markers'
+// 类型在 attachments.ts 中（Agent 也要用到）
+export type { AudioRef, StoredAudio, Transcript, TranscriptSegment } from '@/utils/attachments'
 
 /** 一条消息最多附带几个音频 */
 export const MAX_AUDIOS = 3
@@ -119,35 +83,3 @@ export async function deleteAudios(ids: string[]): Promise<void> {
   })
 }
 
-/** 时长，如 1:05:09、3:21 */
-export function formatDuration(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds))
-  const h = Math.floor(total / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = String(total % 60).padStart(2, '0')
-  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
-}
-
-const AUDIO_MARKER_REGEX = /【附音频：([\w-]+)/g
-
-/** 附加在用户消息末尾的音频标记 */
-export function audioMarkers(audios: AudioRef[]): string {
-  return audios
-    .map((audio) => `【附音频：${audio.id}｜${audio.name}${audio.duration ? `｜${formatDuration(audio.duration)}` : ''}】`)
-    .join('\n')
-}
-
-export function parseAudioIds(text: string): string[] {
-  return [...text.matchAll(AUDIO_MARKER_REGEX)].map((match) => match[1]!)
-}
-
-/** 对话中最近一条带音频的用户消息中的音频 */
-export function findLatestAudioIds(messages: ModelMessage[]): string[] {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i]!
-    if (message.role !== 'user') continue
-    const ids = parseAudioIds(messageText(message))
-    if (ids.length) return ids
-  }
-  return []
-}

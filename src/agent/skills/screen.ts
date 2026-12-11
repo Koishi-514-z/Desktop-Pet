@@ -3,8 +3,6 @@ import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
 import { PLAIN_TEXT, runVisionTask } from '@/agent/skills/image'
-import { addImage } from '@/utils/images'
-import { captureWindow, getTargetWindow } from '@/utils/screen'
 
 export const SCREEN_SKILL_ID = 'screen'
 
@@ -31,8 +29,9 @@ export const screenSkill: Skill = {
       }),
       execute: async ({ reason, question }, options) => {
         const context = getSkillContext(options)
+        const { host } = context
 
-        const target = await getTargetWindow()
+        const target = await host.screen.targetWindow()
         if (!target) throw new Error('没有找到可以查看的窗口：用户可能还没有打开其他程序，或者窗口都已最小化')
         const windowName = target.appName && !target.title.includes(target.appName)
           ? `${target.title}（${target.appName}）`
@@ -52,7 +51,7 @@ export const screenSkill: Skill = {
         }
 
         context.setStatus?.('正在查看屏幕…')
-        const image = await addImage(await captureWindow(target.id))
+        const image = await host.images.add(await host.screen.capture(target.id))
         context.attachImages?.([image])
 
         const { display } = await runVisionTask(options, [image.id], {

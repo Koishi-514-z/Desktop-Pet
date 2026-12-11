@@ -1,12 +1,12 @@
-import type { FileEntry, FileMove, MoveReport, OrganizeBy, WriteRequest } from '@/files/api'
+import type { FileEntry, FileMove, MoveReport, NamedFolder, OrganizeBy, WriteRequest } from '@/files/types'
 import type { ToolExecutionOptions } from 'ai'
+import type { FilesHost } from '@/agent/host'
 import type { Skill, ToolDisplay } from '@/agent/types'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
 import { formatDate } from '@/agent/utils'
-import * as files from '@/files/api'
-import { useToolsStore } from '@/stores/tools'
+import { formatSize } from '@/files/format'
 
 export const FILES_SKILL_ID = 'files'
 
@@ -50,12 +50,24 @@ function parentPath(path: string): string {
   return path.replace(/[\\/][^\\/]*$/, '')
 }
 
+/** 使用说明中列出的授权文件夹 */
+export function describeRoots(roots: NamedFolder[]): string {
+  return roots.length
+    ? roots.map((root) => `  - ${root.name}：${root.path}`).join('\n')
+    : '  （用户还没有授权任何文件夹，请告诉用户在 设置 → 工具 中添加）'
+}
+
+/** 在工具中使用的文件能力 */
+function filesHost(options: ToolExecutionOptions): FilesHost {
+  return getSkillContext(options).host.files
+}
+
 function describe(entry: FileEntry) {
   return {
     name: entry.name,
     path: entry.path,
     type: entry.isDir ? '文件夹' : (entry.extension || '文件'),
-    ...(entry.isDir ? {} : { size: files.formatSize(entry.size) }),
+    ...(entry.isDir ? {} : { size: formatSize(entry.size) }),
     ...(entry.modifiedAt ? { modified: formatDate(new Date(entry.modifiedAt)) } : {}),
   }
 }
@@ -86,7 +98,7 @@ export function summarizeMoves(moves: FileMove[]): string {
  * ```
  * 依赖与构建产物的文件夹只列出不展开；到达层数上限的文件夹标出其中的项数
  */
-export async function buildFolderTree(roots: string[], folder: string, depth: number) {
+export async function buildFolderTree(files: Pick<FilesHost, 'list'>, folder: string, depth: number) {
   const lines = [`${fileName(folder)}/`]
   let folders = 0
   let fileCount = 0
@@ -94,7 +106,7 @@ export async function buildFolderTree(roots: string[], folder: string, depth: nu
 
   async function walk(path: string, level: number) {
     const indent = '  '.repeat(level)
-    const { entries, total } = await files.listFolder(roots, path, TREE_FOLDER_LIMIT)
+    const { entries, total } = await files.list(path, TREE_FOLDER_LIMIT)
     for (const entry of entries) {
       if (lines.length >= TREE_MAX_LINES) {
         truncated = true
@@ -102,7 +114,7 @@ export async function buildFolderTree(roots: string[], folder: string, depth: nu
       }
       if (!entry.isDir) {
         fileCount++
-        lines.push(`${indent}${entry.name}（${files.formatSize(entry.size)}）`)
+        lines.push(`${indent}${entry.name}（${formatSize(entry.size)}）`)
         continue
       }
       folders++
@@ -111,7 +123,7 @@ export async function buildFolderTree(roots: string[], folder: string, depth: nu
       }
       else if (level >= depth) {
         // 到达层数上限：只标出其中有多少项，需要时可以对它单独查看
-        const count = await files.listFolder(roots, entry.path, 0).then((result) => `${result.total} 项`, () => '无法读取')
+        const count = await files.list(entry.path, 0).then((result) => `${result.total} 项`, () => '无法读取')
         lines.push(`${indent}${entry.name}/（${count}，未展开）`)
       }
       else {
@@ -144,7 +156,7 @@ async function confirmAndMove(
   request: { title: string, reason: string, description: string },
 ) {
   const context = getSkillContext(options)
-  const store = useToolsStore()
+  const { files } = context.host
 
   const allowed = await context.requestPermission?.({
     kind: FILES_WRITE_PERMISSION,
@@ -158,8 +170,8 @@ async function confirmAndMove(
   if (!allowed) return { moved: 0, message: '用户拒绝了这次文件操作，没有移动任何文件' }
 
   context.setStatus?.('正在移动文件…')
-  const report: MoveReport = await files.moveFiles(store.rootPaths, moves)
-  store.recordMoves(request.description, report.moved)
+  const report: MoveReport = await files.move(moves)
+  files.recordMoves(request.description, report.moved)
 
   const display: ToolDisplay = {
     title: `${request.title}：移动了 ${report.moved.length} 个文件`,
@@ -178,9 +190,9 @@ async function confirmAndMove(
 /** 生成改动预览，请求用户确认后写入文件，并记录下来以便撤销 */
 async function confirmAndWrite(options: ToolExecutionOptions, request: WriteRequest, reason: string) {
   const context = getSkillContext(options)
-  const store = useToolsStore()
+  const { files } = context.host
   // 预览不会改动文件；路径、文件类型、原文匹配等问题在这一步报错，由 LLM 修正
-  const preview = await files.previewWrite(store.rootPaths, request)
+  const preview = await files.previewWrite(request)
   const name = fileName(preview.path)
   const action = preview.created ? '新建文件' : '修改文件'
 
@@ -197,8 +209,8 @@ async function confirmAndWrite(options: ToolExecutionOptions, request: WriteRequ
   if (!allowed) return { written: false, message: '用户拒绝了这次文件操作，文件没有改动' }
 
   context.setStatus?.('正在写入文件…')
-  const result = await files.writeFile(store.rootPaths, request, preview.beforeHash)
-  store.recordWrite(`${action}「${name}」`, result)
+  const result = await files.write(request, preview.beforeHash)
+  files.recordWrite(`${action}「${name}」`, result)
 
   const display: ToolDisplay = {
     title: `${action}：${name}`,
@@ -213,13 +225,9 @@ export const filesSkill: Skill = {
   name: '本地文件',
   description: '在用户电脑上授权的文件夹（如桌面、文档、下载）中查找文件、查看文件夹、阅读文件内容（文本、代码、Word、PowerPoint、PDF、Excel）、新建或修改文本文件（写笔记、改配置、改代码、写脚本）、整理文件夹（按类型或月份归类）、移动或重命名文件、新建文件夹。',
   examples: ['帮我找一下上周下载的 PDF', '桌面上那个合同说了什么', '帮我整理一下下载文件夹', '在桌面新建一个购物清单.txt', '把 config.json 里的端口改成 8080'],
-  instructions: () => {
-    const { fileRoots } = useToolsStore()
-    const roots = fileRoots.length
-      ? fileRoots.map((root) => `  - ${root.name}：${root.path}`).join('\n')
-      : '  （用户还没有授权任何文件夹，请告诉用户在 设置 → 工具 中添加）'
+  instructions: ({ host }) => {
     return `- 只能访问下面这些授权的文件夹及其子文件夹：
-${roots}
+${describeRoots(host.files.roots())}
 - 路径使用完整路径，也可以用授权文件夹的名称开头，如「下载/发票」。用户说「桌面」「下载」等时对应上面的文件夹。
 - 查找文件用 search_files（可按文件名关键词、类型、修改时间、文本内容查找，结果按修改时间从新到旧）；查看文件夹用 list_folder；阅读文件内容用 read_file（支持文本、代码、Word、PowerPoint、PDF、Excel；Word 的标题以 # 开头、表格写成 Markdown 表格，并附上页眉页脚、脚注与批注，PowerPoint 附上每页的演讲者备注；扫描件 PDF 没有文字，读不出内容；旧版 .doc / .ppt 不支持）。Excel 读出来是表格：第一行是列字母，每行开头是行号，可以据此定位单元格（如 B3）。
 - 想了解一个文件夹或项目的整体情况时，先用 folder_tree 查看多层的目录结构（会跳过 node_modules 等依赖文件夹），再挑关键的文件阅读（如 README、package.json、入口文件），不要逐个阅读所有文件。
@@ -246,10 +254,10 @@ ${roots}
         includeFolders: z.boolean().optional().describe('是否也查找文件夹'),
         limit: z.number().int().min(1).max(100).optional(),
       }),
-      execute: async (input) => {
-        const store = useToolsStore()
-        const result = await files.searchFiles(store.rootPaths, {
-          folders: input.folder ? [store.resolvePath(input.folder)] : [],
+      execute: async (input, options) => {
+        const files = filesHost(options)
+        const result = await files.search({
+          folders: input.folder ? [files.resolvePath(input.folder)] : [],
           keywords: input.keywords,
           extensions: input.extensions,
           contains: input.contains,
@@ -270,9 +278,9 @@ ${roots}
       inputSchema: z.object({
         path: z.string().min(1).describe('文件夹的完整路径，或授权文件夹的名称（如「下载」）'),
       }),
-      execute: async ({ path }) => {
-        const store = useToolsStore()
-        const { entries, total } = await files.listFolder(store.rootPaths, store.resolvePath(path), 100)
+      execute: async ({ path }, options) => {
+        const files = filesHost(options)
+        const { entries, total } = await files.list(files.resolvePath(path), 100)
         return { total, items: entries.map(describe), ...(total > entries.length ? { note: `只列出了前 ${entries.length} 项` } : {}) }
       },
     }),
@@ -283,9 +291,9 @@ ${roots}
         path: z.string().min(1).describe('文件夹的完整路径，或授权文件夹的名称（如「文档」）'),
         depth: z.number().int().min(1).max(TREE_MAX_DEPTH).optional().describe(`展开的层数，默认 ${TREE_DEFAULT_DEPTH}`),
       }),
-      execute: async ({ path, depth = TREE_DEFAULT_DEPTH }) => {
-        const store = useToolsStore()
-        return buildFolderTree(store.rootPaths, store.resolvePath(path), depth)
+      execute: async ({ path, depth = TREE_DEFAULT_DEPTH }, options) => {
+        const files = filesHost(options)
+        return buildFolderTree(files, files.resolvePath(path), depth)
       },
     }),
 
@@ -297,12 +305,12 @@ ${roots}
         maxChars: z.number().int().min(READ_MIN_CHARS).max(READ_MAX_CHARS).optional()
           .describe(`最多读取多少字，默认 ${READ_DEFAULT_CHARS}；只想了解大概时可以设小一些`),
       }),
-      execute: async ({ path, offset = 0, maxChars = READ_DEFAULT_CHARS }) => {
-        const store = useToolsStore()
+      execute: async ({ path, offset = 0, maxChars = READ_DEFAULT_CHARS }, options) => {
+        const files = filesHost(options)
         // 读出前 offset + maxChars 字再截取，与 Rust 端一样按字符（而不是 UTF-16 编码单元）计数
-        const file = await files.readFile(store.rootPaths, store.resolvePath(path), offset + maxChars)
+        const file = await files.read(files.resolvePath(path), offset + maxChars)
         const chars = Array.from(file.content)
-        const base = { name: file.name, path: file.path, size: files.formatSize(file.size) }
+        const base = { name: file.name, path: file.path, size: formatSize(file.size) }
         if (offset > 0 && offset >= file.totalChars) {
           return { ...base, content: '', note: `文件一共只有 ${file.totalChars} 字，offset 超出了范围` }
         }
@@ -329,9 +337,9 @@ ${roots}
         by: z.enum(['type', 'month', 'extension']).describe('type 按文件类型（图片、文档等）；month 按修改月份；extension 按扩展名'),
       }),
       execute: async ({ path, by }, options) => {
-        const store = useToolsStore()
-        const folder = store.resolvePath(path)
-        const moves = await files.planOrganize(store.rootPaths, folder, by)
+        const files = filesHost(options)
+        const folder = files.resolvePath(path)
+        const moves = await files.planOrganize(folder, by)
         if (moves.length === 0) return { moved: 0, message: '这个文件夹里没有需要整理的文件' }
         if (moves.length > MAX_MOVES) throw new Error(`要移动的文件太多（${moves.length} 个），请分批整理`)
         return confirmAndMove(options, moves, {
@@ -352,8 +360,8 @@ ${roots}
         reason: z.string().min(1).describe('向用户说明这次移动要做什么，一句话'),
       }),
       execute: async ({ moves, reason }, options) => {
-        const store = useToolsStore()
-        const resolved = moves.map((move) => ({ from: store.resolvePath(move.from), to: store.resolvePath(move.to) }))
+        const files = filesHost(options)
+        const resolved = moves.map((move) => ({ from: files.resolvePath(move.from), to: files.resolvePath(move.to) }))
         return confirmAndMove(options, resolved, { title: '移动文件', reason, description: reason })
       },
     }),
@@ -367,8 +375,7 @@ ${roots}
         reason: z.string().min(1).describe('向用户说明为什么写这个文件，一句话'),
       }),
       execute: async ({ path, content, overwrite, reason }, options) => {
-        const store = useToolsStore()
-        return confirmAndWrite(options, { path: store.resolvePath(path), content, overwrite }, reason)
+        return confirmAndWrite(options, { path: filesHost(options).resolvePath(path), content, overwrite }, reason)
       },
     }),
 
@@ -385,26 +392,25 @@ ${roots}
       }),
       execute: async ({ path, edits, append, reason }, options) => {
         if (!edits?.length && !append) throw new Error('需要提供 edits 或 append')
-        const store = useToolsStore()
-        return confirmAndWrite(options, { path: store.resolvePath(path), edits, append }, reason)
+        return confirmAndWrite(options, { path: filesHost(options).resolvePath(path), edits, append }, reason)
       },
     }),
 
     create_folder: tool({
       description: '新建文件夹',
       inputSchema: z.object({ path: z.string().min(1).describe('新文件夹的完整路径') }),
-      execute: async ({ path }) => {
-        const store = useToolsStore()
-        return { created: await files.createFolder(store.rootPaths, store.resolvePath(path)) }
+      execute: async ({ path }, options) => {
+        const files = filesHost(options)
+        return { created: await files.createFolder(files.resolvePath(path)) }
       },
     }),
 
     reveal_file: tool({
       description: '在系统的文件管理器中显示文件或文件夹（不会打开或运行它）',
       inputSchema: z.object({ path: z.string().min(1).describe('文件或文件夹的完整路径') }),
-      execute: async ({ path }) => {
-        const store = useToolsStore()
-        await files.revealFile(store.rootPaths, store.resolvePath(path))
+      execute: async ({ path }, options) => {
+        const files = filesHost(options)
+        await files.reveal(files.resolvePath(path))
         return { revealed: true }
       },
     }),

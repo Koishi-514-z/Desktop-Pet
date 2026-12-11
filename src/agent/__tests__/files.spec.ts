@@ -1,14 +1,15 @@
+import type { FilesHost } from '@/agent/host'
 import type { PermissionRequest } from '@/agent/types'
-import type { FileEntry, FileMove, WritePreview } from '@/files/api'
+import type { FileEntry, FileSearchRequest, WritePreview } from '@/files/api'
 import { MockLanguageModelV3 } from 'ai/test'
-import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createFakeHost, rootsHost } from '@/agent/__tests__/fake-host'
 import { runAgent } from '@/agent'
 import { filesSkill, summarizeMoves } from '@/agent/skills/files'
-import { useToolsStore } from '@/stores/tools'
+import { resolveRootPath } from '@/files/paths'
 
-// 模拟 Rust 端的文件命令
-const fs = vi.hoisted(() => ({
+// 模拟宿主中的文件操作（Rust 端的文件命令）
+const fs = {
   calls: [] as { command: string, args: unknown[] }[],
   plan: [] as { from: string, to: string }[],
   previewError: null as string | null,
@@ -16,7 +17,7 @@ const fs = vi.hoisted(() => ({
   text: '',
   // list_folder / folder_tree 看到的文件夹：路径 → 其中的条目
   tree: {} as Record<string, FileEntry[]>,
-}))
+}
 
 const CONFIG = 'C:\\Users\\me\\Desktop\\config.json'
 const PREVIEW: WritePreview = {
@@ -29,57 +30,61 @@ const PREVIEW: WritePreview = {
   encoding: 'UTF-8',
 }
 
-vi.mock('@/files/api', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/files/api')>()),
-  filesAvailable: true,
-  planOrganize: async (...args: unknown[]) => {
-    fs.calls.push({ command: 'plan', args })
-    return fs.plan
-  },
-  moveFiles: async (roots: string[], moves: FileMove[]) => {
-    fs.calls.push({ command: 'move', args: [roots, moves] })
-    return { moved: moves, failed: [] }
-  },
-  previewWrite: async (...args: unknown[]) => {
-    fs.calls.push({ command: 'preview', args })
-    if (fs.previewError) throw new Error(fs.previewError)
-    return PREVIEW
-  },
-  writeFile: async (...args: unknown[]) => {
-    fs.calls.push({ command: 'write', args })
-    return { path: CONFIG, created: false, backupId: 'backup-1', afterHash: 'hash-after', summary: PREVIEW.summary, preview: PREVIEW.preview }
-  },
-  undoWrite: async (...args: unknown[]) => {
-    fs.calls.push({ command: 'undo', args })
-  },
-  searchFiles: async (...args: unknown[]) => {
-    fs.calls.push({ command: 'search', args })
-    return { entries: [{ path: 'C:\\Users\\me\\Downloads\\合同.pdf', name: '合同.pdf', isDir: false, size: 2048, modifiedAt: 0, extension: 'pdf' }], scanned: 10, truncated: false }
-  },
-  // 与 Rust 端一样按字符计数，读取前 maxChars 字
-  readFile: async (roots: string[], path: string, maxChars: number) => {
-    fs.calls.push({ command: 'read', args: [roots, path, maxChars] })
-    const chars = Array.from(fs.text)
-    return {
-      path,
-      name: path.split('\\').pop(),
-      size: fs.text.length,
-      content: chars.slice(0, maxChars).join(''),
-      truncated: chars.length > maxChars,
-      totalChars: chars.length,
-      format: 'text',
-      encoding: 'UTF-8',
-    }
-  },
-  listFolder: async (roots: string[], folder: string, limit: number) => {
-    fs.calls.push({ command: 'list', args: [roots, folder, limit] })
-    const entries = fs.tree[folder]
-    if (!entries) throw new Error(`${folder} 不是文件夹`)
-    return { entries: entries.slice(0, limit), total: entries.length }
-  },
-}))
-
 const DOWNLOADS = 'C:\\Users\\me\\Downloads'
+const ROOTS = [{ name: '下载', path: DOWNLOADS }, { name: '桌面', path: 'C:\\Users\\me\\Desktop' }]
+
+const recordMoves = vi.fn<FilesHost['recordMoves']>()
+const recordWrite = vi.fn<FilesHost['recordWrite']>()
+
+const host = createFakeHost({
+  files: {
+    ...rootsHost(ROOTS),
+    planOrganize: async (...args) => {
+      fs.calls.push({ command: 'plan', args })
+      return fs.plan
+    },
+    move: async (moves) => {
+      fs.calls.push({ command: 'move', args: [moves] })
+      return { moved: moves, failed: [] }
+    },
+    previewWrite: async (...args) => {
+      fs.calls.push({ command: 'preview', args })
+      if (fs.previewError) throw new Error(fs.previewError)
+      return PREVIEW
+    },
+    write: async (...args) => {
+      fs.calls.push({ command: 'write', args })
+      return { path: CONFIG, created: false, backupId: 'backup-1', afterHash: 'hash-after', summary: PREVIEW.summary, preview: PREVIEW.preview }
+    },
+    search: async (...args) => {
+      fs.calls.push({ command: 'search', args })
+      return { entries: [{ path: 'C:\\Users\\me\\Downloads\\合同.pdf', name: '合同.pdf', isDir: false, size: 2048, modifiedAt: 0, extension: 'pdf' }], scanned: 10, truncated: false }
+    },
+    // 与 Rust 端一样按字符计数，读取前 maxChars 字
+    read: async (path, maxChars = Infinity) => {
+      fs.calls.push({ command: 'read', args: [path, maxChars] })
+      const chars = Array.from(fs.text)
+      return {
+        path,
+        name: path.split('\\').pop()!,
+        size: fs.text.length,
+        content: chars.slice(0, maxChars).join(''),
+        truncated: chars.length > maxChars,
+        totalChars: chars.length,
+        format: 'text',
+        encoding: 'UTF-8',
+      }
+    },
+    list: async (folder, limit = Infinity) => {
+      fs.calls.push({ command: 'list', args: [folder, limit] })
+      const entries = fs.tree[folder]
+      if (!entries) throw new Error(`${folder} 不是文件夹`)
+      return { entries: entries.slice(0, limit), total: entries.length }
+    },
+    recordMoves,
+    recordWrite,
+  },
+})
 
 beforeEach(() => {
   fs.calls = []
@@ -91,9 +96,8 @@ beforeEach(() => {
     { from: `${DOWNLOADS}\\b.png`, to: `${DOWNLOADS}\\图片\\b.png` },
     { from: `${DOWNLOADS}\\合同.pdf`, to: `${DOWNLOADS}\\文档\\合同.pdf` },
   ]
-  localStorage.clear()
-  setActivePinia(createPinia())
-  useToolsStore().fileRoots = [{ name: '下载', path: DOWNLOADS }, { name: '桌面', path: 'C:\\Users\\me\\Desktop' }]
+  recordMoves.mockClear()
+  recordWrite.mockClear()
 })
 
 function call(toolName: string, input: unknown, requestPermission?: (request: PermissionRequest) => Promise<boolean>) {
@@ -101,6 +105,7 @@ function call(toolName: string, input: unknown, requestPermission?: (request: Pe
     model: new MockLanguageModelV3(),
     messages: [{ role: 'user', content: '整理一下下载文件夹' }],
     skills: [filesSkill],
+    host,
     directCall: { skillId: 'files', toolName, input },
     requestPermission,
   })
@@ -108,14 +113,13 @@ function call(toolName: string, input: unknown, requestPermission?: (request: Pe
 
 describe('文件技能', () => {
   it('解析以授权文件夹名称开头的路径', () => {
-    const store = useToolsStore()
-    expect(store.resolvePath('下载')).toBe(DOWNLOADS)
-    expect(store.resolvePath('「下载/发票/a.pdf」')).toBe(`${DOWNLOADS}\\发票/a.pdf`)
-    expect(store.resolvePath('D:\\其他\\x.txt')).toBe('D:\\其他\\x.txt')
+    expect(resolveRootPath(ROOTS, '下载')).toBe(DOWNLOADS)
+    expect(resolveRootPath(ROOTS, '「下载/发票/a.pdf」')).toBe(`${DOWNLOADS}\\发票/a.pdf`)
+    expect(resolveRootPath(ROOTS, 'D:\\其他\\x.txt')).toBe('D:\\其他\\x.txt')
   })
 
   it('说明中列出授权的文件夹', () => {
-    const instructions = typeof filesSkill.instructions === 'function' ? filesSkill.instructions() : filesSkill.instructions
+    const instructions = typeof filesSkill.instructions === 'function' ? filesSkill.instructions({ messages: [], host }) : filesSkill.instructions
     expect(instructions).toContain(`下载：${DOWNLOADS}`)
   })
 
@@ -130,22 +134,20 @@ describe('文件技能', () => {
       return true
     })
 
-    expect(fs.calls[0]!.args).toEqual([[DOWNLOADS, 'C:\\Users\\me\\Desktop'], DOWNLOADS, 'type'])
+    expect(fs.calls[0]!.args).toEqual([DOWNLOADS, 'type'])
     expect(requests[0]).toMatchObject({ kind: 'files-write', allowAlways: false, targetLabel: '计划' })
     expect(requests[0]!.reason).toContain('3 个文件按文件类型')
-    expect(fs.calls.find((c) => c.command === 'move')!.args[1]).toEqual(fs.plan)
+    expect(fs.calls.find((c) => c.command === 'move')!.args[0]).toEqual(fs.plan)
     expect(res?.displays[0]?.title).toBe('整理文件夹：移动了 3 个文件')
-
-    const history = useToolsStore().fileHistory
-    expect(history).toHaveLength(1)
-    expect(history[0]).toMatchObject({ description: '整理「Downloads」（按文件类型）', moves: fs.plan, undone: false })
+    // 记录下来，以便在设置中撤销
+    expect(recordMoves).toHaveBeenCalledExactlyOnceWith('整理「Downloads」（按文件类型）', fs.plan)
   })
 
   it('用户拒绝时不移动任何文件', async () => {
     const res = await call('organize_folder', { path: '下载', by: 'type' }, async () => false)
     expect(fs.calls.map((c) => c.command)).toEqual(['plan'])
     expect(res?.toolCalls[0]?.output).toMatchObject({ moved: 0 })
-    expect(useToolsStore().fileHistory).toEqual([])
+    expect(recordMoves).not.toHaveBeenCalled()
   })
 
   it('没有需要整理的文件时不请求确认', async () => {
@@ -163,20 +165,17 @@ describe('文件技能', () => {
       return true
     })
 
-    expect(fs.calls[0]).toEqual({ command: 'preview', args: [[DOWNLOADS, 'C:\\Users\\me\\Desktop'], { path: 'C:\\Users\\me\\Desktop\\config.json', edits, append: undefined }] })
+    expect(fs.calls[0]).toEqual({ command: 'preview', args: [{ path: 'C:\\Users\\me\\Desktop\\config.json', edits, append: undefined }] })
     expect(requests[0]).toMatchObject({ kind: 'files-write', title: '修改文件「config.json」', reason: '把端口改成 9090', targetFormat: 'code', allowAlways: false })
     expect(requests[0]!.target).toContain('+   "port": 9090')
     // 写入时带上预览时的哈希，文件在确认期间被改动过时不会写入
     expect(fs.calls[1]!.command).toBe('write')
-    expect(fs.calls[1]!.args[2]).toBe('hash-before')
+    expect(fs.calls[1]!.args[1]).toBe('hash-before')
     expect(res?.toolCalls[0]?.output).toMatchObject({ written: true, summary: '修改了 1 处' })
     expect(res?.displays[0]).toMatchObject({ title: '修改文件：config.json', format: 'code' })
 
-    const store = useToolsStore()
-    expect(store.fileHistory[0]).toMatchObject({ description: '修改文件「config.json」', moves: [], write: { path: CONFIG, created: false, backupId: 'backup-1', afterHash: 'hash-after' } })
-    expect(await store.undoOperation(store.fileHistory[0]!.id)).toBe('已恢复文件原来的内容')
-    expect(fs.calls[2]).toEqual({ command: 'undo', args: [[DOWNLOADS, 'C:\\Users\\me\\Desktop'], CONFIG, 'backup-1', 'hash-after'] })
-    expect(store.fileHistory[0]!.undone).toBe(true)
+    // 记录下来，以便在设置中撤销
+    expect(recordWrite).toHaveBeenCalledExactlyOnceWith('修改文件「config.json」', expect.objectContaining({ path: CONFIG, created: false, backupId: 'backup-1', afterHash: 'hash-after' }))
   })
 
   it('用户拒绝或预览出错时不写入文件', async () => {
@@ -193,12 +192,12 @@ describe('文件技能', () => {
     expect(empty?.toolCalls[0]?.error).toContain('需要提供 edits 或 append')
 
     expect(fs.calls.map((c) => c.command)).toEqual(['preview', 'preview'])
-    expect(useToolsStore().fileHistory).toEqual([])
+    expect(recordWrite).not.toHaveBeenCalled()
   })
 
   it('查找文件时换算修改时间并解析文件夹', async () => {
     const res = await call('search_files', { keywords: ['合同'], modifiedWithinDays: 7, folder: '下载' })
-    const request = fs.calls[0]!.args[1] as { folders: string[], modifiedAfter: number }
+    const request = fs.calls[0]!.args[0] as FileSearchRequest & { modifiedAfter: number }
     expect(request.folders).toEqual([DOWNLOADS])
     expect(Date.now() - request.modifiedAfter).toBeGreaterThan(7 * 24 * 3600_000 - 5000)
     expect(res?.toolCalls[0]?.output).toMatchObject({ count: 1, files: [{ name: '合同.pdf', size: '2.0 KB', type: 'pdf' }] })
@@ -218,7 +217,7 @@ describe('阅读长文件与查看目录结构', () => {
 
     const next = outputOf(await call('read_file', { path: NOTES, offset: 24_000, maxChars: 5000 }))
     // 读出前 offset + maxChars 字再截取
-    expect(fs.calls.at(-1)?.args[2]).toBe(29_000)
+    expect(fs.calls.at(-1)?.args[1]).toBe(29_000)
     expect(next.content).toBe(fs.text.slice(24_000, 29_000))
     expect(next.note).toBe('这是第 24001～29000 字（共 60000 字），后面还有内容，可以用 offset: 29000 接着读取')
 
@@ -261,6 +260,6 @@ describe('阅读长文件与查看目录结构', () => {
       files: 2,
     })
     // 依赖文件夹不会被读取
-    expect(fs.calls.some((c) => c.command === 'list' && c.args[1] === `${PROJECT}\\node_modules`)).toBe(false)
+    expect(fs.calls.some((c) => c.command === 'list' && c.args[0] === `${PROJECT}\\node_modules`)).toBe(false)
   })
 })

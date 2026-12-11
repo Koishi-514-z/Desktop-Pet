@@ -161,3 +161,18 @@ export function filterTasks(tasks: Task[], filter: TaskFilter = {}, now = new Da
     && (!keyword || `${task.title} ${task.notes ?? ''}`.toLowerCase().includes(keyword)),
   ))
 }
+
+/** 新建或修改任务时的输入 */
+export interface TaskInput {
+  title: string
+  notes?: string
+  /** 截止时间；null 表示清除 */
+  due?: number | null
+  dueHasTime?: boolean
+  priority?: TaskPriority
+  tags?: string[]
+  /** 重复规则；null 表示清除 */
+  recurrence?: TaskRecurrence | null
+  /** 提醒时间；null 表示清除 */
+  remindAt?: number | null
+}
