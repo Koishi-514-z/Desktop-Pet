@@ -26,7 +26,7 @@ function setSubtitleHideDelay(seconds: number) {
   sceneStore.subtitleNeverHide = false
 }
 
-// 录制显示 / 隐藏快捷键时的提示（如缺少修饰键）
+// 录制显示 / 隐藏模型快捷键时的提示（如缺少修饰键）
 const toggleShortcutHint = ref('')
 
 const resolutionIndex = computed(() => RESOLUTION_OPTIONS.indexOf(sceneStore.resolution))
@@ -274,8 +274,8 @@ const volumeSettings = [
 
       <div class="setting">
         <div class="setting-label">
-          <span>显示 / 隐藏快捷键</span>
-          <span class="setting-desc">在任意应用中按下快捷键，隐藏或重新显示桌宠，与托盘菜单的「显示 / 隐藏」相同</span>
+          <span>显示 / 隐藏模型快捷键</span>
+          <span class="setting-desc">在任意应用中按下快捷键，只隐藏或重新显示 Live2D 模型，对话框、字幕等不受影响；要全部隐藏，请单击托盘图标</span>
         </div>
         <ShortcutRecorder
           v-model="sceneStore.toggleShortcut"

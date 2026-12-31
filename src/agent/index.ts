@@ -163,6 +163,7 @@ async function continueWithImageRequest(options: AgentRunOptions, result: AgentR
     summary: [result.summary, followUp.summary].filter(Boolean).join('\n\n'),
     ...(followUp.error !== undefined ? { error: followUp.error } : {}),
     ...(followUp.stepLimitReached ? { stepLimitReached: true } : {}),
+    ...(followUp.stoppedForLoop ? { stoppedForLoop: true } : {}),
     ...((followUp.plan ?? result.plan) ? { plan: followUp.plan ?? result.plan } : {}),
   }
 }

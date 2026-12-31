@@ -1,6 +1,6 @@
 import type { ModelMessage } from 'ai'
 import type { AgentHost } from '@/agent/host'
-import type { AgentEvent, AgentResult, DirectToolCall, Skill, SkillHost } from '@/agent/types'
+import type { AgentEvent, AgentResult, DirectToolCall, Skill, SkillHost, UserInput } from '@/agent/types'
 import type { NamedFolder } from '@/files/types'
 import type { McpServers, McpServerStatus } from '@/mcp/config'
 import type { ModelSpec, ModelUsageSource } from '@/utils/language-models'
@@ -8,7 +8,7 @@ import type { SearchSettings } from '@/web/types'
 
 /**
  * 界面与 Agent 进程（sidecar）之间的协议：通过本机的 WebSocket 用 birpc 双向调用。
- * - 界面调用 Agent 进程运行 Agent（runAgent），打断时发送 cancel；
+ * - 界面调用 Agent 进程运行 Agent（runAgent），打断时发送 cancel，用户在执行中补充的消息用 steer 发送；
  * - Agent 进程回调界面：使用宿主的能力（host）、请求授权与提问（skillHost）、报告进度（event）与用量（usage）；
  * - 界面把 MCP 服务器的配置发给 Agent 进程（configureMcp），由 Agent 进程连接服务器并报告状态（mcpStatus）。
  * 两边各自实现：Agent 进程一侧见 remote/server.ts，界面一侧见 src/host/remote.ts。
@@ -18,7 +18,7 @@ import type { SearchSettings } from '@/web/types'
  *
  * 版本不同（如开发时 Agent 进程还没重新构建）时界面不使用 Agent 进程，在界面中运行 Agent。
  */
-export const PROTOCOL_VERSION = 5
+export const PROTOCOL_VERSION = 8
 
 /** 一次运行用到的模型：工具执行之外的几个可以单独指定，省略时用工具执行的模型 */
 export interface RunModels {
@@ -59,6 +59,7 @@ export interface HostState {
   /** search：搜索服务的设置，Agent 进程直接调用搜索服务（见 sidecar/web.ts） */
   web: { canSearch: boolean, search?: SearchSettings }
   knowledge: { documents: ReturnType<AgentHost['knowledge']['documents']>, canEmbed: boolean }
+  background: { tasks: ReturnType<AgentHost['background']['tasks']> }
 }
 
 /** 宿主之外，界面另外交给 Agent 进程的设置 */
@@ -73,12 +74,13 @@ export function readHostState(host: AgentHost, settings: HostSettings = {}): Hos
     office: { support: host.office.support() },
     web: { canSearch: host.web.canSearch(), ...(settings.search ? { search: settings.search } : {}) },
     knowledge: { documents: host.knowledge.documents(), canEmbed: host.knowledge.canEmbed() },
+    background: { tasks: host.background.tasks() },
   }
 }
 
 /** 宿主的命名空间：界面只接受这些命名空间中的方法调用 */
 export const HOST_NAMESPACES = [
-  'files', 'scripts', 'office', 'documents', 'images', 'audio', 'screen', 'guide', 'apps', 'diagnostics', 'web', 'research', 'tasks', 'memory', 'knowledge',
+  'files', 'scripts', 'office', 'documents', 'images', 'audio', 'screen', 'guide', 'apps', 'diagnostics', 'web', 'research', 'tasks', 'schedules', 'memory', 'knowledge', 'background',
 ] as const satisfies readonly (keyof AgentHost)[]
 
 // 宿主新增了命名空间而这里没有列出时报类型错误
@@ -92,7 +94,7 @@ export interface TextChannel {
   off?: (handler: (message: string) => void) => void
 }
 
-/** 界面提供给技能的回调（见 SkillHost） */
+/** 界面提供给技能的回调（见 SkillHost；授权请求的回应带着用户拒绝时的说明，见 UserHost） */
 export type SkillHostName = keyof SkillHost
 export const SKILL_HOST_NAMES = ['requestPermission', 'askUser', 'attachImages', 'attachAudios', 'setStatus'] as const satisfies readonly SkillHostName[]
 /** 不需要结果的回调：与进度事件一起按序号记下，界面接回运行时补发 */
@@ -113,6 +115,8 @@ export interface RunRequest {
   background: boolean
   /** 界面提供了哪些回调；没有提供的，需要授权的操作一律视为被拒绝，也不能向用户提问 */
   callbacks: SkillHostName[]
+  /** 用户可以在执行中补充消息（用 steer 发来） */
+  userInput?: boolean
   host: HostState
   /** 编程技能的设置 */
   coding?: CodingSettings
@@ -171,6 +175,8 @@ export interface AgentServerFunctions {
   listRuns: () => DetachedRun[]
   /** 打断一次运行（界面的 AbortSignal） */
   cancel: (runId: string) => void
+  /** 用户在执行中补充的消息（见 AgentRunOptions.userInput）；运行已经结束时忽略 */
+  steer: (runId: string, input: UserInput) => void
   /** 宿主调用中的回调，如转录的进度（见 remote/host.ts） */
   hostCallback: (callId: string, key: string, args: unknown[]) => void
   /** 按界面保存的配置连接、断开 MCP 服务器，返回当前的状态（之后的变化由 mcpStatus 报告） */
@@ -213,7 +219,7 @@ export const CALLBACK_MARKER = '$callback'
 export const SIGNAL_MARKER = '$signal'
 
 /** 不需要等待结果的调用（birpc 的 eventNames） */
-export const SERVER_EVENTS = ['cancel', 'hostCallback', 'reconnectMcp', 'setMcpRoots'] as const satisfies readonly (keyof AgentServerFunctions)[]
+export const SERVER_EVENTS = ['cancel', 'steer', 'hostCallback', 'reconnectMcp', 'setMcpRoots'] as const satisfies readonly (keyof AgentServerFunctions)[]
 export const CLIENT_EVENTS = ['hostEvent', 'abortHost', 'skillHostEvent', 'event', 'usage', 'mcpStatus'] as const satisfies readonly (keyof AgentClientFunctions)[]
 
 // ===== 消息的编码 =====

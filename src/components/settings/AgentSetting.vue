@@ -173,6 +173,20 @@ const askBeforeScreenCapture = computed({
           <span class="switch-track" />
         </span>
       </label>
+
+      <div class="setting">
+        <div class="setting-label">
+          <span>始终允许的操作</span>
+          <span class="setting-desc">在授权卡片上选了「始终允许」的操作，之后不再询问。MCP 工具与编程工具的在各自的设置中</span>
+        </div>
+        <p v-if="!agentStore.listedPermissions.length" class="setting-empty">没有</p>
+        <ul v-else class="permissions">
+          <li v-for="item in agentStore.listedPermissions" :key="item.id" class="permission" :title="item.title">
+            <span>{{ item.label }}</span>
+            <button class="small-button danger" type="button" @click="item.revoke()">每次询问</button>
+          </li>
+        </ul>
+      </div>
     </section>
   </div>
 </template>
@@ -220,6 +234,49 @@ const askBeforeScreenCapture = computed({
 
 .tile-summary + .reset-button {
   margin-left: 8px;
+}
+
+/* 始终允许的操作 */
+.permissions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.permission {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  font-size: 13px;
+  color: rgb(255 255 255 / 85%);
+  background: rgb(255 255 255 / 4%);
+  border-radius: 10px;
+}
+
+.small-button {
+  flex-shrink: 0;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 11px;
+  color: rgb(255 255 255 / 70%);
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid rgb(255 255 255 / 15%);
+  border-radius: 999px;
+  transition:
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.small-button.danger:hover {
+  color: #ff8a9b;
+  border-color: #ff8a9b;
 }
 
 </style>

@@ -3,7 +3,7 @@
 export type SettingTabId =
   | 'provider' | 'models' | 'agent' | 'tools'
   | 'persona' | 'character' | 'live2d' | 'memory' | 'knowledge'
-  | 'proactive' | 'tasks' | 'favorites'
+  | 'proactive' | 'tasks' | 'schedules' | 'favorites'
   | 'scene' | 'usage'
 
 export interface SettingTab {
@@ -110,6 +110,12 @@ export const SETTING_TAB_GROUPS: SettingTabGroup[] = [
         label: '待办',
         desc: '待办事项、截止时间与提醒',
         icon: ['m3 7 2 2 4-4', 'm3 17 2 2 4-4', 'M13 6h8M13 12h8M13 18h8'],
+      },
+      {
+        id: 'schedules',
+        label: '定时任务',
+        desc: '到了时间，桌宠自动去做的事',
+        icon: ['M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0', 'M12 7v5l3 2'],
       },
       {
         id: 'favorites',

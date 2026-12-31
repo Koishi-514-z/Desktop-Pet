@@ -1,9 +1,10 @@
-import type { AgentResult, AgentRunOptions, PermissionRequest } from '@/agent'
+import type { AgentResult, AgentRunOptions, PermissionReply, PermissionRequest, UserInput } from '@/agent'
 import type { CharacterTurn } from '@/character/types'
 import type { RemoteAgent } from '@/host/remote'
 import { MockLanguageModelV3 } from 'ai/test'
-import { createPinia, setActivePinia } from 'pinia'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Pinia } from 'pinia'
+import { createPinia, disposePinia, setActivePinia } from 'pinia'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type StreamPart = Awaited<ReturnType<MockLanguageModelV3['doStream']>>['stream'] extends ReadableStream<infer T> ? T : never
 
@@ -73,12 +74,18 @@ vi.mock('@/agent', async (importOriginal) => ({
 import { DIALOG_BUDGET } from '@/agent/compact'
 import { TURN_CONTEXT_HEADER } from '@/agent/prompts'
 import { CHARACTER_STATE_HEADER } from '@/character/engine'
+import { LONG_TOOL_DELAY } from '@/composables/long-tools'
+import { buildRule } from '@/schedules/model'
 import { useAgentStore } from '@/stores/agent'
+import { useAudioStore } from '@/stores/audio'
+import { useBackgroundTasksStore } from '@/stores/background-tasks'
 import { useCharacterStore } from '@/stores/character'
 import { useChatStore } from '@/stores/chat'
 import { useLanguageStore } from '@/stores/language'
 import { useMemoryStore } from '@/stores/memory'
 import { useModelsStore } from '@/stores/models'
+import { useSceneStore } from '@/stores/scene'
+import { useSchedulesStore } from '@/stores/schedules'
 import { buildReplyLanguagePrompt } from '@/utils/language'
 
 const usage = {
@@ -114,9 +121,11 @@ function streamingModel(replies: { deltas: string[], hang?: boolean }[]) {
   })
 }
 
+let pinia: Pinia
 beforeEach(() => {
   localStorage.clear()
-  setActivePinia(createPinia())
+  pinia = createPinia()
+  setActivePinia(pinia)
   mocks.runAgent.mockReset()
   // 普通闲聊：Agent 判断不需要技能
   mocks.runAgent.mockResolvedValue(null)
@@ -128,6 +137,11 @@ beforeEach(() => {
   mocks.connectListeners.length = 0
   // store 中注册了 onMounted，在组件外创建时 Vue 会给出提示，这里不关心
   vi.spyOn(console, 'warn').mockImplementation(() => {})
+})
+// 执行 store 的 action 时，Pinia 会把它所属的 pinia 设为当前的：之前的 store 不能再响应 localStorage 的变化，
+// 否则下一个测试会拿到上一个测试的 store
+afterEach(() => {
+  disposePinia(pinia)
 })
 
 afterEach(() => {
@@ -348,7 +362,7 @@ describe('授权请求', () => {
 
   it('同一轮中同时请求授权时依次显示，之前的请求不会因为来了新的请求就被当成拒绝', async () => {
     mocks.model = streamingModel([{ deltas: ['写好了'] }])
-    let decisions: boolean[] = []
+    let decisions: (boolean | PermissionReply)[] = []
     mocks.runAgent.mockImplementation(async ({ requestPermission }) => {
       // 模型在同一轮中并行调用了两个需要授权的工具
       decisions = await Promise.all([requestPermission!(request('新建文件「a.txt」')), requestPermission!(request('新建文件「b.txt」'))])
@@ -366,13 +380,13 @@ describe('授权请求', () => {
     chat.respondPermission('deny')
 
     await expect(reply).resolves.toBe('写好了')
-    expect(decisions).toEqual([true, false])
+    expect(decisions).toEqual([{ allowed: true }, { allowed: false }])
     expect(chat.pendingPermission).toBeNull()
   })
 
   it('选了「始终允许」后，排在后面的同类请求直接通过', async () => {
     mocks.model = streamingModel([{ deltas: ['好了'] }])
-    let decisions: boolean[] = []
+    let decisions: (boolean | PermissionReply)[] = []
     mocks.runAgent.mockImplementation(async ({ requestPermission }) => {
       decisions = await Promise.all([
         requestPermission!(request('查看当前窗口', 'screen-capture')),
@@ -392,14 +406,14 @@ describe('授权请求', () => {
     chat.respondPermission('once')
 
     await reply
-    expect(decisions).toEqual([true, true, true])
+    expect(decisions).toEqual([{ allowed: true }, { allowed: true }, { allowed: true }])
     expect(useAgentStore().isAlwaysAllowed('screen-capture')).toBe(true)
   })
 
   it('打断时拒绝正在显示与排队的请求，这一轮之后才到的请求也直接拒绝', async () => {
     mocks.model = streamingModel([])
     let options: AgentRunOptions | undefined
-    let decisions: boolean[] = []
+    let decisions: (boolean | PermissionReply)[] = []
     mocks.runAgent.mockImplementation(async (runOptions) => {
       options = runOptions
       decisions = await Promise.all([runOptions.requestPermission!(request('新建文件「a.txt」')), runOptions.requestPermission!(request('新建文件「b.txt」'))])
@@ -411,18 +425,71 @@ describe('授权请求', () => {
     await vi.waitFor(() => expect(chat.pendingPermission).not.toBeNull())
     chat.interrupt()
     await expect(reply).resolves.toBe('')
-    expect(decisions).toEqual([false, false])
+    expect(decisions).toEqual([{ allowed: false }, { allowed: false }])
     expect(chat.pendingPermission).toBeNull()
     expect(chat.queuedPermissionCount).toBe(0)
 
     // 不能中途取消的工具在打断之后才请求授权：不再显示卡片
-    await expect(options!.requestPermission!(request('新建文件「c.txt」'))).resolves.toBe(false)
+    await expect(options!.requestPermission!(request('新建文件「c.txt」'))).resolves.toEqual({ allowed: false })
     expect(chat.pendingPermission).toBeNull()
+  })
+
+  it('拒绝时可以说明要怎么做（卡片上或者输入框中），说明随回应交给执行模块', async () => {
+    mocks.model = streamingModel([{ deltas: ['好的'] }])
+    let decisions: (boolean | PermissionReply)[] = []
+    mocks.runAgent.mockImplementation(async ({ requestPermission }) => {
+      decisions = await Promise.all([requestPermission!(request('覆盖「a.txt」')), requestPermission!(request('覆盖「b.txt」'))])
+      return null
+    })
+    const chat = useChatStore()
+
+    const reply = chat.sendMessage('改两个文件')
+    await vi.waitFor(() => expect(chat.pendingPermission).not.toBeNull())
+    chat.respondPermission('deny', '  别覆盖，另存一份  ')
+    chat.respondPermission('deny', '   ')
+    await reply
+    expect(decisions).toEqual([{ allowed: false, feedback: '别覆盖，另存一份' }, { allowed: false }])
+  })
+
+  it('「始终允许」带有范围时只对这个范围：同一个文件夹中的文件不再询问，其他文件夹仍然询问', async () => {
+    mocks.model = streamingModel([{ deltas: ['好了'] }])
+    const write = (path: string): PermissionRequest => ({
+      ...request(`写入「${path}」`),
+      allowAlways: false,
+      scope: { key: path.slice(0, path.lastIndexOf('\\')), label: '写入「项目」文件夹中的文件', match: 'folder' },
+    })
+    let decisions: (boolean | PermissionReply)[] = []
+    mocks.runAgent.mockImplementation(async ({ requestPermission }) => {
+      decisions = await Promise.all([
+        requestPermission!(write('D:\\项目\\a.txt')),
+        requestPermission!(write('D:\\项目\\src\\b.txt')),
+        requestPermission!(write('D:\\其他\\c.txt')),
+      ])
+      return null
+    })
+    const chat = useChatStore()
+
+    const reply = chat.sendMessage('改几个文件')
+    await vi.waitFor(() => expect(chat.pendingPermission?.request.title).toBe('写入「D:\\项目\\a.txt」'))
+    chat.respondPermission('always')
+    // 子文件夹中的也算，直接轮到其他文件夹的
+    expect(chat.pendingPermission?.request.title).toBe('写入「D:\\其他\\c.txt」')
+    chat.respondPermission('deny')
+    await reply
+
+    expect(decisions).toEqual([{ allowed: true }, { allowed: true }, { allowed: false }])
+    const agentStore = useAgentStore()
+    // 不是整类始终允许
+    expect(agentStore.isAlwaysAllowed('files-write')).toBe(false)
+    expect(agentStore.alwaysAllowedScopes).toEqual([{ kind: 'files-write', key: 'D:\\项目', label: '写入「项目」文件夹中的文件', match: 'folder' }])
+    expect(agentStore.listedPermissions.map((item) => item.label)).toEqual(['写入「项目」文件夹中的文件'])
+    agentStore.listedPermissions[0]!.revoke()
+    expect(agentStore.alwaysAllowedScopes).toEqual([])
   })
 
   it('这一轮结束时还在等待的请求视为拒绝', async () => {
     mocks.model = streamingModel([{ deltas: ['好的'] }])
-    let pending: Promise<boolean> | undefined
+    let pending: Promise<boolean | PermissionReply> | undefined
     mocks.runAgent.mockImplementation(async ({ requestPermission }) => {
       pending = requestPermission!(request('新建文件「a.txt」'))
       return null
@@ -430,8 +497,95 @@ describe('授权请求', () => {
     const chat = useChatStore()
 
     await chat.sendMessage('写个文件')
-    await expect(pending).resolves.toBe(false)
+    await expect(pending).resolves.toEqual({ allowed: false })
     expect(chat.pendingPermission).toBeNull()
+  })
+})
+
+describe('执行中补充消息', () => {
+  const done: AgentResult = { skills: [], toolCalls: [], displays: [], summary: '保存好了' }
+
+  it('执行工具时补充的消息交给工具执行阶段，送达后显示在用户消息下方，也交给角色扮演阶段', async () => {
+    const model = streamingModel([{ deltas: ['存到下载里了'] }])
+    mocks.model = model
+    let taken: UserInput[] = []
+    mocks.runAgent.mockImplementation(async ({ userInput, onEvent }) => {
+      await vi.waitFor(() => expect(userInput?.size).toBe(1))
+      taken = userInput!.take()
+      onEvent?.({ type: 'user-input', inputs: taken })
+      return done
+    })
+    const chat = useChatStore()
+    expect(chat.canSteer).toBe(false)
+
+    const reply = chat.sendMessage('把这张图存到桌面')
+    await vi.waitFor(() => expect(mocks.runAgent).toHaveBeenCalled())
+    expect(chat.canSteer).toBe(true)
+    // 先读一次，确认补充后会跟着更新
+    expect(chat.pendingSupplements).toBe(0)
+    expect(chat.steer('   ')).toBe(false)
+    expect(chat.steer('  等等，放到下载里  ')).toBe(true)
+    expect(chat.pendingSupplements).toBe(1)
+    await reply
+
+    expect(taken.map((input) => input.text)).toEqual(['等等，放到下载里'])
+    expect(chat.visibleMessages[0]!.supplements).toEqual([{ id: taken[0]!.id, text: '等等，放到下载里', status: 'delivered' }])
+    expect(chat.canSteer).toBe(false)
+    expect(chat.pendingSupplements).toBe(0)
+    expect(promptText(model.doStreamCalls[0]!.prompt.at(-1))).toContain('把这张图存到桌面\n\n（执行过程中补充）等等，放到下载里')
+    expect(mocks.runAgent).toHaveBeenCalledTimes(1)
+  })
+
+  it('工具执行阶段没有取走的补充消息，在这一轮回复之后作为下一条消息发送', async () => {
+    mocks.model = streamingModel([{ deltas: ['存到桌面了'] }, { deltas: ['好的'] }])
+    let finish!: () => void
+    mocks.runAgent.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(done)
+    }))
+    const chat = useChatStore()
+
+    const reply = chat.sendMessage('把这张图存到桌面')
+    await vi.waitFor(() => expect(mocks.runAgent).toHaveBeenCalled())
+    chat.steer('也存一份到下载里')
+    finish()
+    await reply
+    await vi.waitFor(() => expect(chat.visibleMessages.map((message) => message.content)).toEqual(['把这张图存到桌面', '存到桌面了', '也存一份到下载里', '好的']))
+
+    expect(chat.visibleMessages[0]!.supplements).toBeUndefined()
+    expect(mocks.runAgent).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(mocks.runAgent.mock.calls[1]![0].messages.at(-1))).toContain('也存一份到下载里')
+  })
+
+  it('被打断时没有送达的补充消息标为没有送达，不再发送；打断后不能再补充', async () => {
+    mocks.runAgent.mockImplementation(({ abortSignal }) => new Promise((_, reject) => {
+      abortSignal?.addEventListener('abort', () => reject(abortSignal.reason))
+    }))
+    mocks.model = streamingModel([])
+    const chat = useChatStore()
+
+    const reply = chat.sendMessage('把这张图存到桌面')
+    await vi.waitFor(() => expect(mocks.runAgent).toHaveBeenCalled())
+    chat.steer('放到下载里')
+    chat.interrupt()
+    expect(chat.canSteer).toBe(false)
+    expect(chat.steer('还有一件事')).toBe(false)
+    await reply
+
+    expect(chat.visibleMessages[0]!.supplements).toMatchObject([{ text: '放到下载里', status: 'dropped' }])
+    expect(mocks.runAgent).toHaveBeenCalledTimes(1)
+  })
+
+  it('划词工具栏直接调用工具时不能补充', async () => {
+    mocks.model = streamingModel([{ deltas: ['翻译好了'] }])
+    let steerable: boolean | undefined
+    mocks.runAgent.mockImplementation(async ({ userInput }) => {
+      steerable = useChatStore().canSteer
+      expect(userInput).toBeUndefined()
+      return done
+    })
+    const chat = useChatStore()
+    await chat.sendMessage('翻译这段话', { directCall: { skillId: 'selection', toolName: 'translate', input: {} } } as never)
+    expect(steerable).toBe(false)
   })
 })
 
@@ -703,5 +857,563 @@ describe('界面刷新后接回 Agent 进程中的运行', () => {
     for (const listener of mocks.connectListeners) listener(agent)
     for (const listener of mocks.connectListeners) listener(agent)
     await vi.waitFor(() => expect(listRuns).toHaveBeenCalledTimes(1))
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve
+    reject = onReject
+  })
+  return { promise, resolve, reject }
+}
+
+describe('后台任务', () => {
+  const researched: AgentResult = {
+    skills: [],
+    toolCalls: [{ toolName: 'deep_research', input: { topic: '开源 TTS' }, output: { title: '开源 TTS 调研' } }],
+    displays: [{ title: '开源 TTS 调研', content: '# 报告' }],
+    summary: '主流路线有三种。',
+  }
+
+  /** 一次由测试控制的运行：开始执行工具后等测试给出结果；被打断时出错 */
+  function controlledRun(toolName = 'deep_research') {
+    const { promise, resolve, reject } = deferred<AgentResult | null>()
+    const run = { options: undefined as AgentRunOptions | undefined, finish: resolve, fail: (message: string) => reject(new Error(message)) }
+    mocks.runAgent.mockImplementationOnce((options) => {
+      run.options = options
+      options.onEvent?.({ type: 'step-start' })
+      options.onEvent?.({ type: 'tool-call', toolCallId: 'call-1', toolName, input: { topic: '开源 TTS' } })
+      options.abortSignal?.addEventListener('abort', () => reject(options.abortSignal!.reason))
+      return promise
+    })
+    return run
+  }
+
+  const tasks = () => useBackgroundTasksStore().tasks
+  const last = <T>(items: T[]) => items.at(-1)!
+  const latestPrompt = (model: MockLanguageModelV3) => promptText(last(model.doStreamCalls).prompt.at(-1))
+
+  function setup(replies: string[]) {
+    const model = streamingModel(replies.map((text) => ({ deltas: [text] })))
+    mocks.model = model
+    const chat = useChatStore()
+    vi.spyOn(useMemoryStore(), 'recall').mockResolvedValue(null)
+    useSceneStore().interactiveAreaState.visible = true
+    return { model, chat }
+  }
+
+  // 角色状态的 store 建立 1 秒后会检查是否需要推导，前面的测试留下的这些计时器用的是真实的时钟：先等它们结束
+  beforeAll(() => new Promise((resolve) => setTimeout(resolve, 1200)))
+
+  // 汇报前要先安静一会儿（REPORT_QUIET）。waitFor 每隔真实的 50ms 才推进一次假时钟，机器忙时 1 秒内推进不了那么多，
+  // 所以先明确地推进过去
+  async function untilReported(check: () => void) {
+    await vi.advanceTimersByTimeAsync(1000)
+    await vi.waitFor(check)
+  }
+
+  // waitFor 使用假时钟时每次检查会推进时间
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('要运行很久的工具执行了一会儿还没结束时转到后台：先答应下来，接着可以聊天，做完后主动汇报', async () => {
+    const { model, chat } = setup(['我去查，弄好了告诉你', '你好呀', '调研做好啦'])
+    const run = controlledRun()
+
+    const reply = chat.sendMessage('调研一下开源 TTS')
+    await vi.waitFor(() => expect(run.options).toBeDefined())
+    run.options!.setStatus?.('深度研究：阅读网页')
+    expect(chat.agentStatus).toBe('深度研究：阅读网页')
+    expect(tasks()).toEqual([])
+    await vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY)
+
+    // 先答应下来
+    await expect(reply).resolves.toBe('我去查，弄好了告诉你')
+    expect(chat.isStreaming).toBe(false)
+    expect(chat.agentStatus).toBe('')
+    const handoff = latestPrompt(model)
+    expect(handoff).toContain('用户的请求「调研一下开源 TTS」你已经开始做了（目前的进度：深度研究：阅读网页）')
+    expect(handoff).not.toContain('# 你正在做的其他事')
+    const answer = chat.visibleMessages[1]!
+    expect(answer).toMatchObject({ content: '我去查，弄好了告诉你', background: { title: '调研一下开源 TTS', status: 'running' } })
+    // 执行过程还在继续
+    expect(answer.trace!.endedAt).toBeUndefined()
+    expect(run.options!.abortSignal!.aborted).toBe(false)
+    run.options!.setStatus?.('深度研究：撰写报告')
+    expect(chat.agentStatus).toBe('')
+    expect(tasks()).toMatchObject([{ title: '调研一下开源 TTS', progress: '深度研究：撰写报告', status: 'running', steerable: true }])
+
+    // 接着聊天：模型知道有事情在后台做，并且可以管理它
+    await expect(chat.sendMessage('你好')).resolves.toBe('你好呀')
+    expect(latestPrompt(model)).toMatch(/# 你正在做的其他事[\s\S]*「调研一下开源 TTS」：已经做了 \d+秒，目前的进度：深度研究：撰写报告/)
+    const chatRun = last(mocks.runAgent.mock.calls)[0]
+    expect(chatRun.skills.map((skill) => skill.id)).toContain('background')
+    expect(JSON.stringify(chatRun.messages)).toContain('「调研一下开源 TTS」这件事正在后台进行，还没有结果')
+    expect(run.options!.skills.map((skill) => skill.id)).not.toContain('background')
+
+    // 做完后汇报
+    run.finish(researched)
+    await untilReported(() => expect(last(chat.visibleMessages).content).toBe('调研做好啦'))
+    expect(chat.visibleMessages.map((message) => message.content)).toEqual(['调研一下开源 TTS', '我去查，弄好了告诉你', '你好', '你好呀', '调研做好啦'])
+    expect(last(chat.visibleMessages)).toMatchObject({ displays: researched.displays, skills: [] })
+    expect(last(chat.visibleMessages).trace).toBeUndefined()
+    expect(answer.background).toMatchObject({ status: 'done', endedAt: expect.any(Number) as number })
+    expect(answer.trace!.endedAt).toBeDefined()
+    const report = latestPrompt(model)
+    expect(report).toContain('你之前答应用户去做的「调研一下开源 TTS」做完了')
+    expect(report).toContain('用户之前请你做「调研一下开源 TTS」')
+    expect(report).toContain('主流路线有三种。')
+    expect(report).not.toContain('# 你正在做的其他事')
+    await vi.waitFor(() => expect(tasks()).toEqual([]))
+  })
+
+  it('很快就结束（如没有配置搜索服务）的不转到后台；其他工具不会自动转', async () => {
+    const { chat } = setup(['还没有配置搜索服务', '写好了'])
+    const failing = controlledRun()
+    const reply = chat.sendMessage('调研一下开源 TTS')
+    await vi.waitFor(() => expect(failing.options).toBeDefined())
+    await vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY - 500)
+    failing.options!.onEvent!({ type: 'tool-result', toolCallId: 'call-1', record: { toolName: 'deep_research', input: {}, error: '还没有配置' } })
+    await vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY)
+    expect(tasks()).toEqual([])
+    failing.finish({ ...researched, displays: [] })
+    await expect(reply).resolves.toBe('还没有配置搜索服务')
+
+    const writing = controlledRun('write_file')
+    const second = chat.sendMessage('写个文件')
+    await vi.waitFor(() => expect(writing.options).toBeDefined())
+    await vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY * 3)
+    expect(tasks()).toEqual([])
+    expect(chat.canMoveToBackground).toBe(true)
+    writing.finish({ ...researched, displays: [] })
+    await expect(second).resolves.toBe('写好了')
+    expect(chat.canMoveToBackground).toBe(false)
+    expect(chat.visibleMessages.every((message) => !message.background)).toBe(true)
+  })
+
+  it('工具在等用户授权时不转到后台，授权后再过一会儿才转；之后的授权请求注明是哪个任务，等得更久', async () => {
+    const { chat } = setup(['我来改', '改好了'])
+    const run = controlledRun('run_coding_task')
+    const reply = chat.sendMessage('修一下项目里的测试')
+    await vi.waitFor(() => expect(run.options).toBeDefined())
+    const first = run.options!.requestPermission!({ kind: 'coding:edit', title: '修改文件', reason: '' })
+    expect(chat.pendingPermission).toMatchObject({ request: { title: '修改文件' }, task: null })
+    await vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY * 5)
+    expect(tasks()).toEqual([])
+
+    chat.respondPermission('once')
+    await expect(first).resolves.toEqual({ allowed: true })
+    await vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY)
+    await expect(reply).resolves.toBe('我来改')
+    expect(tasks()).toHaveLength(1)
+
+    const second = run.options!.requestPermission!({ kind: 'coding:execute:npm', title: '运行 npm', reason: '' })
+    expect(chat.pendingPermission).toMatchObject({ request: { title: '运行 npm' }, task: { title: '修一下项目里的测试' } })
+    // 前台的 2 分钟早就过了
+    await vi.advanceTimersByTimeAsync(29 * 60 * 1000)
+    expect(chat.pendingPermission).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(60 * 1000)
+    await expect(second).resolves.toEqual({ allowed: false })
+    run.finish({ ...researched, displays: [] })
+    await untilReported(() => expect(last(chat.visibleMessages).content).toBe('改好了'))
+  })
+
+  it('用户可以把其他任务转到后台；打断对话不影响后台任务，补充的要求交给它，没赶上的在汇报之后作为下一条消息发送', async () => {
+    const { chat } = setup(['我先去弄', '弄好了', '好，再改'])
+    const run = controlledRun('write_file')
+    const reply = chat.sendMessage('整理一下下载文件夹')
+    await vi.waitFor(() => expect(chat.canMoveToBackground).toBe(true))
+    expect(chat.moveToBackground()).toBe(true)
+    expect(chat.canSteer).toBe(false)
+    expect(chat.moveToBackground()).toBe(false)
+    await reply
+
+    chat.interrupt()
+    expect(run.options!.abortSignal!.aborted).toBe(false)
+    const store = useBackgroundTasksStore()
+    const { id } = store.tasks[0]!
+    expect(store.steer(id, '图片单独放')).toBe(true)
+    run.options!.onEvent!({ type: 'user-input', inputs: run.options!.userInput!.take() })
+    expect(store.steer(id, '顺便删掉空文件夹')).toBe(true)
+    expect(chat.visibleMessages[0]!.supplements).toMatchObject([{ text: '图片单独放', status: 'delivered' }, { text: '顺便删掉空文件夹', status: 'pending' }])
+
+    run.finish({ ...researched, displays: [] })
+    await untilReported(() => expect(chat.visibleMessages.map((message) => message.content)).toEqual(['整理一下下载文件夹', '我先去弄', '弄好了', '顺便删掉空文件夹', '好，再改']))
+    expect(chat.visibleMessages[0]!.supplements).toHaveLength(1)
+  })
+
+  it('答应的话还没说完就被打断：任务照常在后台进行', async () => {
+    const model = streamingModel([{ deltas: ['我去'], hang: true }, { deltas: ['调研做好啦'] }])
+    const { chat } = setup([])
+    mocks.model = model
+    const run = controlledRun()
+    const reply = chat.sendMessage('调研一下开源 TTS')
+    await vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY + 1000)
+    expect(last(chat.visibleMessages).content).toBe('我去')
+    chat.interrupt()
+    await reply
+    expect(run.options!.abortSignal!.aborted).toBe(false)
+    expect(chat.visibleMessages[1]).toMatchObject({ interrupted: true, background: { status: 'running' } })
+    expect(chat.visibleMessages[1]!.trace!.endedAt).toBeUndefined()
+
+    run.finish(researched)
+    await untilReported(() => expect(last(chat.visibleMessages).content).toBe('调研做好啦'))
+  })
+
+  it('停止后台任务：不汇报，还没送达的补充标为没有送达，之后的回复知道它没有做完', async () => {
+    const { model, chat } = setup(['我去查', '嗯嗯'])
+    const run = controlledRun()
+    await Promise.all([chat.sendMessage('调研一下开源 TTS'), vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY + 1000)])
+    expect(tasks()).toHaveLength(1)
+    const store = useBackgroundTasksStore()
+    store.steer(tasks()[0]!.id, '只看中文的')
+    expect(store.stop(tasks()[0]!.id)).toBe(true)
+    expect(run.options!.abortSignal!.aborted).toBe(true)
+    await vi.waitFor(() => expect(tasks()).toEqual([]))
+    expect(chat.visibleMessages[1]!.background).toMatchObject({ status: 'stopped' })
+    expect(chat.visibleMessages[1]!.trace!.endedAt).toBeDefined()
+    expect(chat.visibleMessages[0]!.supplements).toMatchObject([{ status: 'dropped' }])
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+    expect(model.doStreamCalls).toHaveLength(1)
+
+    await chat.sendMessage('刚才那个呢')
+    expect(latestPrompt(model)).toContain('「调研一下开源 TTS」被用户停止了，没有做完')
+    expect(last(mocks.runAgent.mock.calls)[0].skills.map((skill) => skill.id)).not.toContain('background')
+  })
+
+  it('后台任务出错时也会汇报；汇报时模型请求失败，保留执行阶段的总结', async () => {
+    const { model, chat } = setup(['我去查', '出了点问题', '我再去查'])
+    const failing = controlledRun()
+    await Promise.all([chat.sendMessage('调研一下开源 TTS'), vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY + 1000)])
+    failing.fail('连不上搜索服务')
+    await untilReported(() => expect(last(chat.visibleMessages).content).toBe('出了点问题'))
+    expect(latestPrompt(model)).toContain('「调研一下开源 TTS」没有做成')
+    expect(latestPrompt(model)).toContain('执行过程出错：连不上搜索服务')
+    expect(chat.visibleMessages[1]).toMatchObject({ background: { status: 'failed' }, trace: { error: '连不上搜索服务' } })
+
+    const run = controlledRun()
+    await Promise.all([chat.sendMessage('再调研一次'), vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY + 1000)])
+    const onError = vi.fn<() => Promise<void>>(async () => {})
+    chat.onError(onError)
+    // 没有更多预设的回复：模型请求失败
+    run.finish({ ...researched, displays: [] })
+    await untilReported(() => expect(onError).toHaveBeenCalled())
+    expect(last(chat.visibleMessages).content).toBe('主流路线有三种。')
+  })
+
+  it('汇报前等对话安静下来：正在回复、说话时不插话', async () => {
+    const { model, chat } = setup(['我去查', '调研做好啦'])
+    const run = controlledRun()
+    await Promise.all([chat.sendMessage('调研一下开源 TTS'), vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY + 1000)])
+    const audio = useAudioStore()
+    audio.speechPending = true
+    run.finish(researched)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(model.doStreamCalls).toHaveLength(1)
+    expect(tasks()).toMatchObject([{ status: 'done', steerable: false }])
+
+    // 两句话之间的空档不算
+    audio.speechPending = false
+    await vi.advanceTimersByTimeAsync(300)
+    audio.isPlaying = true
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(model.doStreamCalls).toHaveLength(1)
+    audio.isPlaying = false
+    await untilReported(() => expect(last(chat.visibleMessages).content).toBe('调研做好啦'))
+  })
+
+  it('汇报到任务所在的会话：打开着对话面板时不切换，任务栏留着提示；只能看到字幕时切换过去', async () => {
+    const { chat } = setup(['我去查', '调研做好啦', '再去查', '又做好啦'])
+    const start = async (text: string) => {
+      const run = controlledRun()
+      await Promise.all([chat.sendMessage(text), vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY + 1000)])
+      return { run, session: chat.currentSession! }
+    }
+    const first = await start('调研一下开源 TTS')
+    const other = chat.createNewSession()
+    first.run.finish(researched)
+    await untilReported(() => expect(last(first.session.messages).content).toBe('调研做好啦'))
+    expect(chat.currentSessionId).toBe(other)
+    expect(chat.currentSession!.messages).toHaveLength(1)
+    expect(chat.replyingSessionId).toBe(first.session.id)
+    expect(tasks()).toMatchObject([{ status: 'done', sessionId: first.session.id }])
+    chat.switchSession(first.session.id)
+    await vi.waitFor(() => expect(tasks()).toEqual([]))
+
+    const second = await start('再调研一次')
+    chat.switchSession(other)
+    useSceneStore().interactiveAreaState.visible = false
+    second.run.finish(researched)
+    await untilReported(() => expect(last(second.session.messages).content).toBe('又做好啦'))
+    expect(chat.currentSessionId).toBe(second.session.id)
+    await vi.waitFor(() => expect(tasks()).toEqual([]))
+  })
+
+  it('清空或删除会话时停止其中的任务，不再汇报', async () => {
+    const { model, chat } = setup(['我去查', '我也去查'])
+    const first = controlledRun()
+    await Promise.all([chat.sendMessage('调研一下开源 TTS'), vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY + 1000)])
+    chat.clearMessages()
+    expect(first.options!.abortSignal!.aborted).toBe(true)
+    expect(tasks()).toEqual([])
+
+    const second = controlledRun()
+    await Promise.all([chat.sendMessage('调研一下笔记软件'), vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY + 1000)])
+    // 已经有结果、等着汇报时删掉会话
+    useAudioStore().speechPending = true
+    second.finish(researched)
+    await vi.advanceTimersByTimeAsync(100)
+    chat.removeSession(chat.currentSessionId)
+    useAudioStore().speechPending = false
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(tasks()).toEqual([])
+    expect(model.doStreamCalls).toHaveLength(2)
+    expect(chat.sessions).toEqual([])
+  })
+
+  it('后台最多同时进行 3 个任务，再多的留在前台', async () => {
+    const { chat } = setup(['一', '二', '三', '四'])
+    const runs = []
+    for (const text of ['调研 A', '调研 B', '调研 C']) {
+      runs.push(controlledRun())
+      await Promise.all([chat.sendMessage(text), vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY + 1000)])
+    }
+    expect(tasks()).toHaveLength(3)
+
+    const fourth = controlledRun()
+    const reply = chat.sendMessage('调研 D')
+    await vi.waitFor(() => expect(fourth.options).toBeDefined())
+    await vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY * 2)
+    expect(tasks()).toHaveLength(3)
+    expect(chat.canMoveToBackground).toBe(false)
+    fourth.finish({ ...researched, displays: [] })
+    await expect(reply).resolves.toBe('四')
+  })
+
+  describe('界面刷新后', () => {
+    const storeSession = () => mocks.stored.set('chat/sessions', [{
+      id: 's1',
+      title: '调研',
+      messages: [
+        { role: 'system', content: '人设' },
+        { role: 'user', content: '调研一下开源 TTS' },
+        {
+          role: 'assistant',
+          content: '我去查，弄好了告诉你',
+          trace: { startedAt: 1000, nodes: [{ kind: 'step', status: 'running', startedAt: 2000, tools: [{ id: 'call-1', name: 'deep_research', status: 'running', startedAt: 3000 }] }] },
+          background: { id: 'task-1', title: '调研一下开源 TTS', status: 'running', startedAt: 1000 },
+        },
+        { role: 'user', content: '你好' },
+        { role: 'assistant', content: '你好呀' },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    }])
+    const session = (chat: ReturnType<typeof useChatStore>) => chat.sessions.find((item) => item.id === 's1')!
+
+    it('接回还在进行的后台任务，做完后照常汇报', async () => {
+      storeSession()
+      const { promise, resolve } = deferred<AgentResult | null>()
+      const attach = vi.fn<RemoteAgent['attach']>(async (_runId, task) => {
+        task.setStatus?.('深度研究：撰写报告')
+        return promise
+      })
+      const cancel = vi.fn<RemoteAgent['cancel']>()
+      const agent = {
+        onMcpStatus: () => () => {},
+        configureMcp: async () => [],
+        setMcpRoots: () => {},
+        listRuns: async () => [{ runId: 'run-1', mode: 'chat', tag: JSON.stringify({ sessionId: 's1', assistantIndex: 2 }), finished: false }],
+        attach,
+        cancel,
+      } as unknown as RemoteAgent
+      mocks.remote = agent
+      const { chat } = setup(['调研做好啦'])
+      for (const listener of mocks.connectListeners) listener(agent)
+
+      await vi.waitFor(() => expect(tasks()).toMatchObject([{ id: 'task-1', title: '调研一下开源 TTS', startedAt: 1000, progress: '深度研究：撰写报告' }]))
+      expect(session(chat).messages[2]).toMatchObject({ content: '我去查，弄好了告诉你', background: { status: 'running' } })
+      // 不占用对话：没有在生成回复
+      expect(chat.isStreaming).toBe(false)
+      expect(cancel).not.toHaveBeenCalled()
+
+      resolve(researched)
+      await untilReported(() => expect(last(session(chat).messages).content).toBe('调研做好啦'))
+      expect(session(chat).messages[2]!.background).toMatchObject({ id: 'task-1', status: 'done' })
+    })
+
+    it('接不回来的标为没有做完，之后的回复知道', async () => {
+      storeSession()
+      localStorage.setItem('chat/currentSessionId', 's1')
+      const { model, chat } = setup(['没做完呢'])
+      await vi.waitFor(() => expect(session(chat).messages[2]!.background).toMatchObject({ status: 'lost', endedAt: 3000 }))
+      expect(session(chat).messages[2]!.trace).toMatchObject({ endedAt: 3000 })
+      await chat.sendMessage('调研好了吗')
+      expect(latestPrompt(model)).toContain('「调研一下开源 TTS」因为应用关闭或重启中断了，没有做完')
+    })
+  })
+
+  describe('定时任务', () => {
+    const MINUTE = 60_000
+    const sessionOf = (chat: ReturnType<typeof useChatStore>, id: string) => {
+      const { sessionId } = useSchedulesStore().find(id)!
+      return chat.sessions.find((session) => session.id === sessionId)!
+    }
+    const addSchedule = (title = '整理新闻', prompt = '整理今天的 AI 新闻') =>
+      useSchedulesStore().create({ title, prompt, rule: buildRule({ repeat: 'daily', time: '09:00' }) }).id
+
+    it('到时间后在自己的会话中后台运行，做完后汇报；下一次沿用这个会话，并附上上一次的结果', async () => {
+      vi.setSystemTime(new Date('2026-12-12T08:58'))
+      const { model, chat } = setup(['你好呀', '新闻整理好啦', '今天的也整理好啦'])
+      const id = addSchedule()
+      await chat.sendMessage('你好')
+      const current = chat.currentSessionId
+
+      const run = controlledRun()
+      await vi.advanceTimersByTimeAsync(2 * MINUTE)
+      const { options } = run
+      expect(options!.messages).toEqual([{ role: 'user', content: '整理今天的 AI 新闻' }])
+      expect(await options!.background).toContain('定时任务「整理新闻」（每天 09:00）')
+      expect(await options!.background).not.toContain('上一次的结果')
+      expect(options!.skills.map((skill) => skill.id)).not.toContain('schedules')
+      expect(options!.askUser).toBeUndefined()
+      expect(options!.requestPermission).toBeDefined()
+
+      // 不影响正在聊的会话
+      expect(chat.currentSessionId).toBe(current)
+      expect(chat.isStreaming).toBe(false)
+      const session = sessionOf(chat, id)
+      expect(session.title).toBe('整理新闻')
+      expect(session.messages[1]).toMatchObject({ content: '整理今天的 AI 新闻', scheduled: { id, title: '整理新闻' } })
+      expect(tasks()).toMatchObject([{ title: '整理新闻', sessionId: session.id, status: 'running' }])
+      expect(useSchedulesStore().find(id)!.lastRun!.status).toBe('running')
+
+      run.finish(researched)
+      await untilReported(() => expect(last(session.messages).content).toBe('新闻整理好啦'))
+      expect(latestPrompt(model)).toContain('用户设定的定时任务「整理新闻」到时间后你去做了，现在做完了')
+      expect(latestPrompt(model)).toContain('主流路线有三种。')
+      expect(session.messages[2]).toMatchObject({ content: '', background: { title: '整理新闻', status: 'done' } })
+      expect(last(session.messages).displays).toEqual(researched.displays)
+      expect(useSchedulesStore().find(id)).toMatchObject({ lastRun: { status: 'done' }, lastResult: { summary: '主流路线有三种。' } })
+
+      const second = controlledRun()
+      await vi.advanceTimersByTimeAsync(24 * 60 * MINUTE)
+      expect(await second.options!.background).toMatch(/上一次的结果[\s\S]*主流路线有三种。/)
+      second.finish({ ...researched, displays: [] })
+      await untilReported(() => expect(last(session.messages).content).toBe('今天的也整理好啦'))
+      expect(sessionOf(chat, id)).toBe(session)
+    })
+
+    it('没有需要动手做的事时，直接照着说', async () => {
+      const { model, chat } = setup(['早安呀'])
+      const id = addSchedule('早安', '跟我说句早安')
+      mocks.runAgent.mockResolvedValueOnce(null)
+      useSchedulesStore().runNow(id)
+      await vi.advanceTimersByTimeAsync(100)
+      await untilReported(() => expect(last(sessionOf(chat, id).messages).content).toBe('早安呀'))
+      expect(latestPrompt(model)).toContain('用户希望你这时候：跟我说句早安')
+      expect(latestPrompt(model)).not.toContain('本轮技能执行结果')
+      expect(sessionOf(chat, id).messages[2]!.trace).toBeUndefined()
+    })
+
+    it('等正在生成的回复结束、后台有空位再开始；还没做完时不重复开始', async () => {
+      const { chat } = setup(['一', '二', '三', '调研 A 好啦', '调研 B 好啦'])
+      const runs = []
+      for (const text of ['调研 A', '调研 B', '调研 C']) {
+        runs.push(controlledRun())
+        await Promise.all([chat.sendMessage(text), vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY + 1000)])
+      }
+      const id = addSchedule()
+      const scheduled = controlledRun()
+      const store = useSchedulesStore()
+      store.runNow(id)
+      store.runNow(id)
+      await vi.advanceTimersByTimeAsync(MINUTE)
+      expect(store.find(id)!.lastRun!.status).toBe('waiting')
+      expect(scheduled.options).toBeUndefined()
+
+      runs[0]!.finish(researched)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(scheduled.options).toBeDefined()
+      expect(store.find(id)!.lastRun!.status).toBe('running')
+      expect(tasks().filter((task) => task.title === '整理新闻')).toHaveLength(1)
+
+      // 后台空出位置后，也不会把正在做的再开始一次
+      runs[1]!.finish(researched)
+      await vi.advanceTimersByTimeAsync(5000)
+      store.runNow(id)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(mocks.runAgent).toHaveBeenCalledTimes(4)
+    })
+
+    it('等回复结束的时候后台又满了：继续等', async () => {
+      const { chat } = setup(['一', '二', '三', 'A 好啦'])
+      const runs = []
+      for (const text of ['调研 A', '调研 B']) {
+        runs.push(controlledRun())
+        await Promise.all([chat.sendMessage(text), vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY + 1000)])
+      }
+      // 第三个正在前台执行时到了时间，它随后转到后台，占了最后一个位置
+      controlledRun()
+      const reply = chat.sendMessage('调研 C')
+      await vi.advanceTimersByTimeAsync(1000)
+      const id = addSchedule()
+      const scheduled = controlledRun()
+      useSchedulesStore().runNow(id)
+      await vi.advanceTimersByTimeAsync(LONG_TOOL_DELAY)
+      await reply
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(tasks().filter((task) => task.status === 'running')).toHaveLength(3)
+      expect(scheduled.options).toBeUndefined()
+
+      runs[0]!.finish(researched)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(scheduled.options).toBeDefined()
+    })
+
+    it('不能运行时记下原因；停止、删掉会话后可以再运行，另建会话', async () => {
+      const { model, chat } = setup([])
+      const id = addSchedule()
+      const store = useSchedulesStore()
+      useAgentStore().enabled = false
+      store.runNow(id)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(store.find(id)!.lastRun).toMatchObject({ status: 'failed', error: expect.stringContaining('总开关') })
+      expect(mocks.runAgent).not.toHaveBeenCalled()
+
+      useAgentStore().enabled = true
+      const first = controlledRun()
+      store.runNow(id)
+      await vi.advanceTimersByTimeAsync(100)
+      const { id: oldSession } = sessionOf(chat, id)
+      chat.removeSession(oldSession)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(first.options!.abortSignal!.aborted).toBe(true)
+      expect(store.find(id)!.lastRun!.status).toBe('stopped')
+      expect(tasks()).toEqual([])
+
+      controlledRun()
+      store.runNow(id)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(store.find(id)!.lastRun!.status).toBe('running')
+      expect(sessionOf(chat, id).id).not.toBe(oldSession)
+      expect(model.doStreamCalls).toHaveLength(0)
+    })
+
+    it('界面刷新后接不回来的，定时任务上也标为没有做完', async () => {
+      localStorage.setItem('schedules/items', JSON.stringify([{
+        id: 's', title: '整理新闻', prompt: '整理', rule: buildRule({ repeat: 'daily', time: '09:00' }), enabled: true, nextAt: Date.now() + 60 * MINUTE, createdAt: 0, updatedAt: 0, lastRun: { at: 1, status: 'running' },
+      }]))
+      setup([])
+      await vi.advanceTimersByTimeAsync(100)
+      expect(useSchedulesStore().find('s')!.lastRun).toEqual({ at: 1, status: 'lost' })
+    })
   })
 })

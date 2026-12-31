@@ -18,6 +18,7 @@ vi.mock('@/components/settings/ProactiveSetting.vue', () => page('ProactiveSetti
 vi.mock('@/components/settings/ToolSetting.vue', () => page('ToolSetting'))
 vi.mock('@/components/settings/UsageSetting.vue', () => page('UsageSetting'))
 vi.mock('@/components/settings/TaskSetting.vue', () => page('TaskSetting'))
+vi.mock('@/components/settings/ScheduleSetting.vue', () => page('ScheduleSetting'))
 vi.mock('@/components/settings/FavoriteSetting.vue', () => page('FavoriteSetting'))
 
 import SettingBox from '@/components/SettingBox.vue'
@@ -49,6 +50,7 @@ const PAGE_OF: Record<string, string> = {
   knowledge: 'KnowledgeSetting',
   proactive: 'ProactiveSetting',
   tasks: 'TaskSetting',
+  schedules: 'ScheduleSetting',
   favorites: 'FavoriteSetting',
   scene: 'SceneSetting',
   usage: 'UsageSetting',

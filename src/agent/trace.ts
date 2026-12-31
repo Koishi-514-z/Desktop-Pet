@@ -55,7 +55,7 @@ export interface TraceRoute {
 
 /**
  * 工具执行的一轮 LLM 调用。direct 表示不经过 LLM、直接调用的工具（如划词工具栏上的按钮）；
- * summary 表示轮数用完后，不带工具、根据执行记录做的总结
+ * summary 表示轮数用完后，不再执行工具、根据执行过程做的总结
  */
 export interface TraceStep {
   kind: 'step'
@@ -64,8 +64,15 @@ export interface TraceStep {
   endedAt?: number
   direct?: boolean
   summary?: boolean
+  /** summary 那一轮停止执行工具的原因：loop 为在原地打转被停下；省略时为轮数用完了 */
+  stopReason?: 'loop'
   finishReason?: string
   outputTokens?: number
+  /** 这一轮的模型请求出错后重试的次数，以及出错的原因（如「服务商限流」） */
+  retries?: number
+  retryReason?: string
+  /** 正在等待重试时，预计重试的时间 */
+  retryAt?: number
   tools: TraceTool[]
 }
 
@@ -118,11 +125,11 @@ function lastRunning<T extends TraceNode['kind']>(trace: AgentTrace, kind: T): E
 }
 
 /**
- * 在当前这一轮中按 id 查找工具调用。工具的结果总是在同一轮中返回；
- * 部分服务商的 id 只在一次响应内唯一（如每轮都从 call_0 开始），所以不在之前的轮次中查找
+ * 在当前这一轮中按 id 查找还在进行中的工具调用。工具的结果总是在同一轮中返回；
+ * 部分服务商的 id 只在一次响应内唯一（如每轮都从 call_0 开始），所以不在之前的轮次、也不在出错重试之前的调用中查找
  */
 function findTool(trace: AgentTrace, id: string): TraceTool | undefined {
-  return lastRunning(trace, 'step')?.tools.find((item) => item.id === id)
+  return lastRunning(trace, 'step')?.tools.find((item) => item.id === id && item.status === 'running')
 }
 
 /** 结束仍在进行中的意图识别（如识别失败时不会收到 routed 事件） */
@@ -172,10 +179,35 @@ export function applyAgentEvent(trace: AgentTrace, event: AgentEvent, now = Date
       break
     }
 
-    case 'step-start':
+    case 'step-start': {
       closeRoutes(trace, now)
-      trace.nodes.push({ kind: 'step', status: 'running', startedAt: now, tools: [], ...(event.summary ? { summary: true } : {}) })
+      // 出错后重试的一轮：接着显示在原来那一轮里
+      const waiting = lastRunning(trace, 'step')
+      const summary = { ...(event.summary ? { summary: true } : {}), ...(event.reason ? { stopReason: event.reason } : {}) }
+      if (waiting?.retryAt !== undefined) {
+        delete waiting.retryAt
+        Object.assign(waiting, summary)
+        break
+      }
+      trace.nodes.push({ kind: 'step', status: 'running', startedAt: now, tools: [], ...summary })
       break
+    }
+
+    case 'retry': {
+      // 模型请求出错，等待后重试这一轮。请求在开始前就失败时还没有这一轮，新建一个
+      let step = lastRunning(trace, 'step')
+      if (!step) {
+        closeRoutes(trace, now)
+        step = { kind: 'step', status: 'running', startedAt: now, tools: [] }
+        trace.nodes.push(step)
+      }
+      step.retries = (step.retries ?? 0) + 1
+      step.retryReason = event.reason
+      step.retryAt = now + event.delayMs
+      // 还在编写参数的调用随请求一起中断了，没有执行，重试时会重新编写（已经执行的调用在请求结束前都有结果）
+      step.tools = step.tools.filter((tool) => tool.status !== 'running')
+      break
+    }
 
     case 'step-finish': {
       const step = lastRunning(trace, 'step')
@@ -275,6 +307,12 @@ export function finishTrace(trace: AgentTrace, now = Date.now(), error?: string)
   closeRunning(trace, now, error)
   if (error) trace.error = truncate(error, DETAIL_LENGTH)
   trace.endedAt = now
+}
+
+/** 最后一次有动静的时间：没有正常结束的执行过程（如应用关闭了）据此估计什么时候中断的 */
+export function lastActivity(trace: AgentTrace): number {
+  const items = trace.nodes.flatMap((node): { startedAt: number, endedAt?: number }[] => (node.kind === 'step' ? [node, ...node.tools] : [node]))
+  return Math.max(trace.startedAt, ...items.map((item) => item.endedAt ?? item.startedAt))
 }
 
 export function isTraceRunning(trace: AgentTrace): boolean {

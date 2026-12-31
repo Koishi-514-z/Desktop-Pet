@@ -6,6 +6,7 @@ import type { ExtractedText } from '@/utils/attachments'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
+import { folderScope } from '@/agent/permissions'
 import { messageText } from '@/agent/utils'
 import { describeRoots, FILES_WRITE_PERMISSION, filesSkill } from '@/agent/skills/files'
 import { createRunId, describeResult, outputForModel, outputSections, runWithCancel, SCRIPT_RUN_PERMISSION } from '@/agent/skills/scripts'
@@ -588,6 +589,7 @@ ${exampleSection(context)}`
           targetFormat: 'code',
           notice: '会在后台用本机的浏览器把这份 HTML 打印成 PDF：不运行网页中的脚本，也不访问网络。完成后可以在 设置 → 工具 中撤销',
           allowAlways: false,
+          scope: folderScope(target!.path),
         }) ?? false
         if (!allowed) return { created: false, message: '用户没有同意生成这个 PDF，文件没有改动' }
 

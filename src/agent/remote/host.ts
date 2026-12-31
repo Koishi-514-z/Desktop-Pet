@@ -51,11 +51,13 @@ export function createRemoteHost(state: HostState, channel: RemoteHostChannel, l
     web: { canSearch: () => state.web.canSearch },
     research: {},
     tasks: {},
+    schedules: {},
     memory: {},
     knowledge: {
       documents: () => state.knowledge.documents,
       canEmbed: () => state.knowledge.canEmbed,
     },
+    background: { tasks: () => state.background.tasks },
   }
 
   const namespaces = new Map<string, object>()

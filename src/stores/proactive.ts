@@ -96,7 +96,8 @@ export const useProactiveStore = defineStore('proactive', () => {
     activity: () => activity.value,
     tasks: () => tasksStore.pending,
     conversation: () => ({
-      busy: chatStore.isStreaming || !!chatStore.pendingPermission || !!chatStore.pendingQuestion,
+      // 正在回复，或者这一轮在等用户授权、回答（后台任务在等时，对话本身是空闲的）
+      busy: chatStore.isStreaming || [chatStore.pendingPermission, chatStore.pendingQuestion].some((request) => request && !request.task),
       lastUserMessageAt: chatStore.lastUserMessageAt,
       recentDialog: recentDialog(),
     }),

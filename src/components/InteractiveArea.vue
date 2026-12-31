@@ -6,15 +6,19 @@ import { hasExecution } from '@/agent/trace'
 import { isTauri } from '@/composables/desktop'
 import type { ChatMessage } from '@/stores/chat'
 import type { AttachmentKind } from '@/components/composer-skills'
+import type { BackgroundStatus } from '@/agent/background'
 import AgentTrace from '@/components/AgentTrace.vue'
+import BackgroundTasks from '@/components/BackgroundTasks.vue'
 import { formatSessionTime, groupSessionsByDate } from '@/components/chat-sessions'
 import ComposerMenu from '@/components/ComposerMenu.vue'
 import { availableSkillShortcuts, ICONS, SKILL_SHORTCUTS } from '@/components/composer-skills'
 import LinkifiedText from '@/components/LinkifiedText.vue'
+import RequestCards from '@/components/RequestCards.vue'
 import ResizeHandles from '@/components/ResizeHandles.vue'
 import { categoryLabel } from '@/memory/types'
 import { useAgentStore } from '@/stores/agent'
 import { useAudioStore } from '@/stores/audio'
+import { useBackgroundTasksStore } from '@/stores/background-tasks'
 import { useCaptureStore } from '@/stores/capture'
 import { useChatStore } from '@/stores/chat'
 import { useMicrophoneStore } from '@/stores/microphone'
@@ -42,6 +46,7 @@ const microphoneStore = useMicrophoneStore()
 const transcriptionStore = useTranscriptionStore()
 const providersStore = useProvidersStore()
 const audioStore = useAudioStore()
+const backgroundTasksStore = useBackgroundTasksStore()
 
 const inputText = ref('')
 const errorMessage = ref('')
@@ -132,6 +137,21 @@ function resetPanelSize() {
 
 // ===== 消息列表 =====
 
+// 正在生成的是不是这条回复。汇报后台任务时回复可能在另一个会话中生成
+const replyingHere = computed(() => chatStore.isStreaming && chatStore.replyingSessionId === chatStore.currentSessionId)
+function isReplying(index: number): boolean {
+  return replyingHere.value && index === chatStore.visibleMessages.length - 1
+}
+
+// 转到后台的任务的状态，显示在回复下方
+const BACKGROUND_STATUS: Record<BackgroundStatus, { label: string, title: string }> = {
+  running: { label: '正在后台进行', title: '做完后会主动告诉你结果' },
+  done: { label: '已在后台做完', title: '结果在后面的消息中' },
+  failed: { label: '没有做成', title: '原因在后面的消息中' },
+  stopped: { label: '已停止', title: '任务被停止了，没有做完' },
+  lost: { label: '没有做完', title: '应用关闭或重启，任务中断了' },
+}
+
 // 当前会话的最后一条消息内容，流式响应时会持续变化，用于触发自动滚动
 const lastMessageContent = computed(() => chatStore.visibleMessages.at(-1)?.content)
 // 执行过程新增步骤或工具调用时也滚动到底部
@@ -173,7 +193,7 @@ watch(
 )
 // 新增消息：自己发的消息总是回到底部，其他的（如主动说话）同上
 watch(() => chatStore.visibleMessages.length, (length, previous) => {
-  const sent = length > previous && chatStore.visibleMessages.slice(previous).some((message) => message.role === 'user')
+  const sent = length > previous && chatStore.visibleMessages.slice(previous).some((message) => message.role === 'user' && !message.scheduled)
   const follow = sent || isNearBottom()
   nextTick(() => follow && scrollToBottom())
 })
@@ -423,6 +443,10 @@ function requestedSkillOf(skillId: string) {
 const confirmingClear = ref(false)
 let confirmTimer: ReturnType<typeof setTimeout> | undefined
 
+// 清空时会一起停止这个会话中的后台任务
+const runningHere = computed(() => backgroundTasksStore.running.filter((task) => task.sessionId === chatStore.currentSessionId).length)
+const clearLabel = computed(() => (runningHere.value ? `会停止 ${runningHere.value} 个后台任务，确认？` : '确认清空？'))
+
 function handleClear() {
   if (!confirmingClear.value) {
     confirmingClear.value = true
@@ -449,13 +473,22 @@ function resizeInput() {
 
 watch(inputText, () => nextTick(resizeInput))
 
-// 桌宠在执行中途提问时，输入框中的内容作为回答发送（只能回答文字；只能从选项中选择时不能输入）
+// 正在回复的这一轮在等用户回应（见 RequestCards）：输入框中的内容作为回应发送。
+// 后台任务的授权请求与提问只能在卡片上回应，输入框照常聊天
+const replyQuestion = computed(() => (chatStore.pendingQuestion?.task ? null : chatStore.pendingQuestion?.question ?? null))
+const replyPermission = computed(() => (chatStore.pendingPermission?.task ? null : chatStore.pendingPermission?.request ?? null))
+// 是否可以自己输入回答（否则只能从选项中选择）
+const canTypeAnswer = computed(() => !!replyQuestion.value && (!replyQuestion.value.options?.length || replyQuestion.value.allowCustom !== false))
+
+// 桌宠在执行中途提问时，输入框中的内容作为回答发送（只能回答文字）；等待授权时，作为拒绝的说明发送（如「别覆盖，另存一份」）
 const canSend = computed(() => {
-  const question = chatStore.pendingQuestion?.question
-  if (question) return (!question.options?.length || question.allowCustom !== false) && !!inputText.value.trim()
+  if (replyQuestion.value) return canTypeAnswer.value && !!inputText.value.trim()
+  if (replyPermission.value) return !!inputText.value.trim()
   const hasAttachment = captureStore.pendingImages.length > 0 || captureStore.pendingAudios.length > 0 || captureStore.pendingDocuments.length > 0
+  // 执行工具时可以补充文字（附件留到下一条消息）
+  if (chatStore.isStreaming) return chatStore.canSteer && !!inputText.value.trim() && !hasAttachment
   return (!!inputText.value.trim() || hasAttachment)
-    && !chatStore.isStreaming && !addingImage.value && !addingAudio.value && !addingDocument.value
+    && !addingImage.value && !addingAudio.value && !addingDocument.value
 })
 
 // 桌宠正在回复：正在生成回复，或者语音还没播完
@@ -474,9 +507,19 @@ async function send(content: string) {
   content = content.trim()
   if (!canSend.value) return
 
-  if (chatStore.pendingQuestion) {
+  if (replyQuestion.value) {
     inputText.value = ''
     chatStore.answerQuestion(content)
+    return
+  }
+  if (replyPermission.value) {
+    inputText.value = ''
+    chatStore.respondPermission('deny', content)
+    return
+  }
+  // 执行工具时补充要求，桌宠在下一步照着调整
+  if (chatStore.isStreaming) {
+    if (chatStore.steer(content)) inputText.value = ''
     return
   }
 
@@ -541,7 +584,11 @@ const microphoneTitle = computed(() => {
 // 输入框下方的提示：语音输入打开时显示正在做什么
 const inputHint = computed(() => {
   if (!microphoneStore.isListening) {
-    if (petBusy.value) return '按 Esc 可以打断'
+    if (petBusy.value) {
+      if (chatStore.pendingSupplements) return `补充的话会在这一步做完后交给 ${personaName.value} · 按 Esc 可以打断`
+      if (chatStore.canSteer) return `可以接着补充要求，${personaName.value} 会照着调整 · 按 Esc 可以打断`
+      return '按 Esc 可以打断'
+    }
     const shortcut = selectedShortcut.value
     if (shortcut) return `这条消息会用「${shortcut.label}」完成：${shortcut.description}${shortcut.note ? `，${shortcut.note}` : ''}`
     return 'Enter 发送 · Shift + Enter 换行 · 点 + 添加附件或指定技能'
@@ -551,29 +598,6 @@ const inputHint = computed(() => {
   if (audioStore.isPlaying || audioStore.speechPending) return `等 ${personaName.value} 说完再听，按 Esc 可以打断`
   return '正在聆听，说完后会自动发送'
 })
-
-// ===== 执行中途的提问 =====
-
-// 提问卡片中输入的回答
-const questionAnswer = ref('')
-const questionInputRef = ref<HTMLInputElement[]>([])
-
-// 是否显示输入框：没有选项，或者有选项但也允许自己输入
-const questionHasInput = computed(() => {
-  const question = chatStore.pendingQuestion?.question
-  return !!question && (!question.options?.length || question.allowCustom !== false)
-})
-
-// 出现新的问题时清空上次的回答；只有输入框时聚焦，直接输入就能回答
-watch(() => chatStore.pendingQuestion?.id, (id) => {
-  questionAnswer.value = ''
-  if (id && !chatStore.pendingQuestion?.question.options?.length) nextTick(() => questionInputRef.value[0]?.focus())
-})
-
-function submitQuestionAnswer() {
-  if (!questionAnswer.value.trim()) return
-  chatStore.answerQuestion(questionAnswer.value)
-}
 
 onMounted(() => {
   // 默认放在右下角悬浮按钮的左侧。按记住的尺寸算位置；窗口放不下时按收缩后的大小算
@@ -630,7 +654,7 @@ onMounted(() => {
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
               </svg>
-              <span v-if="confirmingClear" class="confirm-text">确认清空？</span>
+              <span v-if="confirmingClear" class="confirm-text">{{ clearLabel }}</span>
             </button>
             <button class="icon-button close-button" title="关闭" aria-label="关闭对话" @click="state.visible = false">
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -741,6 +765,12 @@ onMounted(() => {
                         <span class="file-size">{{ formatSize(document.size) }}</span>
                       </span>
                     </div>
+                    <div v-if="message.scheduled" class="message-skills">
+                      <span class="skill-chip" :title="message.scheduled.lateFrom ? '到时间时应用没有运行，后来补做的' : '到时间后自动运行的'">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+                        <span>定时任务{{ message.scheduled.lateFrom ? ' · 补做' : '' }}</span>
+                      </span>
+                    </div>
                     <div v-if="message.requestedSkills?.length" class="message-skills">
                       <span v-for="skillId in message.requestedSkills" :key="skillId" class="skill-chip" title="发送时指定的技能">
                         <!-- eslint-disable-next-line vue/no-v-html -- 图标是 composer-skills.ts 中写死的常量 -->
@@ -751,17 +781,18 @@ onMounted(() => {
                     <AgentTrace
                       v-if="message.trace && hasExecution(message.trace)"
                       :trace="message.trace"
-                      :live="chatStore.isStreaming && index === chatStore.visibleMessages.length - 1"
+                      :live="message.background ? message.background.status === 'running' : isReplying(index)"
+                      :background="!!message.background"
                     />
-                    <div v-if="message.content || (chatStore.isStreaming && index === chatStore.visibleMessages.length - 1)" class="bubble">
+                    <div v-if="message.content || isReplying(index)" class="bubble">
                       <span v-if="message.content">{{ message.content }}</span>
-                      <span v-else-if="chatStore.isStreaming && index === chatStore.visibleMessages.length - 1" class="typing">
+                      <span v-else class="typing">
                         <i></i><i></i><i></i>
                         <span v-if="chatStore.agentStatus" class="agent-status">{{ chatStore.agentStatus }}</span>
                       </span>
                       <!-- 悬停时在气泡外侧显示复制按钮（正在生成的回复不显示） -->
                       <button
-                        v-if="message.content && !(chatStore.isStreaming && index === chatStore.visibleMessages.length - 1)"
+                        v-if="message.content && !isReplying(index)"
                         class="bubble-copy"
                         :class="{ copied: copiedKey === `message-${chatStore.currentSessionId}-${index}` }"
                         :title="copiedKey === `message-${chatStore.currentSessionId}-${index}` ? '已复制' : '复制'"
@@ -776,91 +807,22 @@ onMounted(() => {
                         </svg>
                       </button>
                     </div>
-                    <div
-                      v-if="chatStore.pendingPermission && index === chatStore.visibleMessages.length - 1"
-                      :key="chatStore.pendingPermission.id"
-                      class="permission-card"
-                    >
-                      <div class="permission-head">
-                        <span class="permission-icon">
-                          <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <rect x="2" y="3" width="20" height="14" rx="2" />
-                            <path d="M8 21h8M12 17v4" />
-                          </svg>
-                        </span>
-                        <div class="permission-text">
-                          <p class="permission-title">{{ personaName }} 想{{ chatStore.pendingPermission.request.title }}</p>
-                          <p class="permission-reason">{{ chatStore.pendingPermission.request.reason }}</p>
-                        </div>
-                      </div>
-                      <p
-                        v-if="chatStore.pendingPermission.request.target"
-                        class="permission-target"
-                        :class="{ code: chatStore.pendingPermission.request.targetFormat === 'code' }"
-                      >
-                        <span>{{ chatStore.pendingPermission.request.targetLabel ?? '对象' }}</span>{{ chatStore.pendingPermission.request.target }}
-                      </p>
-                      <p v-if="chatStore.pendingPermission.request.notice" class="permission-notice">
-                        {{ chatStore.pendingPermission.request.notice }}
-                      </p>
-                      <p v-if="chatStore.queuedPermissionCount" class="permission-notice permission-queue">
-                        之后还有 {{ chatStore.queuedPermissionCount }} 项操作等待确认
-                      </p>
-                      <div class="permission-actions">
-                        <button class="permission-button" @click="chatStore.respondPermission('deny')">拒绝</button>
-                        <button
-                          v-if="chatStore.pendingPermission.request.allowAlways !== false"
-                          class="permission-button"
-                          @click="chatStore.respondPermission('always')"
-                        >
-                          始终允许
-                        </button>
-                        <button class="permission-button primary" @click="chatStore.respondPermission('once')">允许这一次</button>
-                      </div>
+                    <div v-if="message.role === 'user' && message.supplements?.length" class="supplements">
+                      <span v-for="item in message.supplements" :key="item.id" class="supplement" :class="item.status">
+                        <span class="supplement-label">补充</span>{{ item.text }}
+                        <span v-if="item.status !== 'delivered'" class="supplement-state">{{ item.status === 'pending' ? '等待送达' : '没有送达' }}</span>
+                      </span>
                     </div>
-                    <div
-                      v-if="chatStore.pendingQuestion && index === chatStore.visibleMessages.length - 1"
-                      :key="chatStore.pendingQuestion.id"
-                      class="permission-card question-card"
+                    <button
+                      v-if="isReplying(index) && chatStore.canMoveToBackground"
+                      class="to-background"
+                      type="button"
+                      :title="`${personaName} 在后台接着做，你可以先聊别的，做完后会告诉你`"
+                      @click="chatStore.moveToBackground()"
                     >
-                      <div class="permission-head">
-                        <span class="permission-icon">
-                          <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <circle cx="12" cy="12" r="9" />
-                            <path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17h.01" />
-                          </svg>
-                        </span>
-                        <div class="permission-text">
-                          <p class="permission-title">{{ personaName }} 想问你</p>
-                          <p class="permission-reason">{{ chatStore.pendingQuestion.question.question }}</p>
-                        </div>
-                      </div>
-                      <div v-if="chatStore.pendingQuestion.question.options?.length" class="question-options">
-                        <button
-                          v-for="option in chatStore.pendingQuestion.question.options"
-                          :key="option"
-                          class="permission-button question-option"
-                          type="button"
-                          @click="chatStore.answerQuestion(option)"
-                        >
-                          {{ option }}
-                        </button>
-                      </div>
-                      <form v-if="questionHasInput" class="question-input" @submit.prevent="submitQuestionAnswer">
-                        <input
-                          ref="questionInputRef"
-                          v-model="questionAnswer"
-                          class="question-field"
-                          :placeholder="chatStore.pendingQuestion.question.placeholder
-                            || (chatStore.pendingQuestion.question.options?.length ? '或者输入其他回答' : '输入你的回答')"
-                        />
-                        <button class="permission-button primary" type="submit" :disabled="!questionAnswer.trim()">回答</button>
-                      </form>
-                      <div class="permission-actions">
-                        <span v-if="questionHasInput" class="question-hint">也可以直接在下方的输入框中回答</span>
-                        <button class="permission-button" type="button" @click="chatStore.answerQuestion(null)">跳过</button>
-                      </div>
-                    </div>
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10M7 10l5 5 5-5M5 20h14" /></svg>
+                      转到后台
+                    </button>
                     <div
                       v-for="(display, displayIndex) in message.displays ?? []"
                       :key="displayIndex"
@@ -885,7 +847,16 @@ onMounted(() => {
                       </header>
                       <div class="result-content" :class="display.format"><LinkifiedText :text="display.content" /></div>
                     </div>
-                    <div v-if="message.role === 'assistant' && (message.skills?.length || message.memories?.length || message.remembered?.length || message.proactive || message.interrupted)" class="skill-tags">
+                    <div v-if="message.role === 'assistant' && (message.skills?.length || message.memories?.length || message.remembered?.length || message.proactive || message.interrupted || message.background)" class="skill-tags">
+                      <span
+                        v-if="message.background"
+                        class="skill-tag background-tag"
+                        :class="message.background.status"
+                        :title="BACKGROUND_STATUS[message.background.status].title"
+                      >
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+                        {{ BACKGROUND_STATUS[message.background.status].label }}
+                      </span>
                       <span v-if="message.interrupted" class="skill-tag interrupted-tag" title="这条回复被打断了，没有说完">
                         <svg viewBox="0 0 24 24" aria-hidden="true">
                           <rect x="6" y="6" width="12" height="12" rx="2" />
@@ -951,6 +922,8 @@ onMounted(() => {
                     </ul>
                   </div>
                 </div>
+                <!-- 授权与提问：来自正在回复的这一轮，或者后台任务 -->
+                <RequestCards :persona-name="personaName" />
               </div>
 
               <!-- 往上翻看时显示：点一下回到最新的消息 -->
@@ -958,13 +931,13 @@ onMounted(() => {
                 <button
                   v-if="!atBottom && chatStore.visibleMessages.length"
                   class="jump-latest"
-                  :class="{ live: chatStore.isStreaming }"
+                  :class="{ live: replyingHere }"
                   type="button"
                   title="回到最新"
                   @click="scrollToBottom(true)"
                 >
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
-                  <span>{{ chatStore.isStreaming ? '正在回复' : '回到最新' }}</span>
+                  <span>{{ replyingHere ? '正在回复' : '回到最新' }}</span>
                 </button>
               </Transition>
             </div>
@@ -975,6 +948,8 @@ onMounted(() => {
                 <button class="error-close" title="关闭" @click="errorMessage = ''">×</button>
               </p>
             </Transition>
+
+            <BackgroundTasks />
 
             <form class="input-area" @submit.prevent="handleSend">
               <div v-if="captureStore.pendingQuote" class="pending-quote">
@@ -1031,7 +1006,7 @@ onMounted(() => {
                     :selected="selectedShortcut?.skillId ?? null"
                     :can-add="canAdd"
                     :can-screenshot="isTauri"
-                    :disabled="!!chatStore.pendingQuestion"
+                    :disabled="!!replyQuestion"
                     @attach="handleAttach"
                     @select="handleSelectSkill"
                   />
@@ -1058,9 +1033,11 @@ onMounted(() => {
                   ref="inputRef"
                   v-model="inputText"
                   class="input"
-                  :placeholder="chatStore.pendingQuestion
-                    ? questionHasInput ? `回答 ${personaName} 的问题…` : '请在上方选择一个回答'
-                    : selectedShortcut?.placeholder ?? '说点什么…'"
+                  :placeholder="replyQuestion
+                    ? canTypeAnswer ? `回答 ${personaName} 的问题…` : '请在上方选择一个回答'
+                    : replyPermission ? `不同意？告诉 ${personaName} 要怎么做…`
+                      : chatStore.canSteer ? '补充或修改要求…'
+                        : selectedShortcut?.placeholder ?? '说点什么…'"
                   rows="1"
                   @keydown="handleKeydown"
                   @paste="handlePaste"

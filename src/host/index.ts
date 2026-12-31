@@ -1,5 +1,5 @@
 import type { AgentHost } from '@/agent/host'
-import { knowledgeHost, memoryHost, researchHost, tasksHost, webHost } from '@/host/data'
+import { backgroundHost, knowledgeHost, memoryHost, researchHost, schedulesHost, tasksHost, webHost } from '@/host/data'
 import { documentsHost, filesHost, officeHost, scriptsHost } from '@/host/files'
 import { audioHost, imagesHost } from '@/host/media'
 import { appsHost, diagnosticsHost, guideHost, screenHost } from '@/host/system'
@@ -22,6 +22,8 @@ export const agentHost: AgentHost = {
   web: webHost,
   research: researchHost,
   tasks: tasksHost,
+  schedules: schedulesHost,
   memory: memoryHost,
   knowledge: knowledgeHost,
+  background: backgroundHost,
 }

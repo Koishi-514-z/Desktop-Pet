@@ -642,6 +642,49 @@ svg {
     0 8px 20px -6px rgb(91 120 255 / 45%);
 }
 
+/* 执行过程中补充的消息：显示在这一轮的用户消息下方 */
+.supplements {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-end;
+}
+
+.supplement {
+  max-width: 100%;
+  padding: 6px 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: rgb(255 255 255 / 90%);
+  word-break: break-word;
+  white-space: pre-wrap;
+  background: rgb(91 120 255 / 20%);
+  border: 1px solid rgb(91 120 255 / 35%);
+  border-radius: 14px;
+  border-bottom-right-radius: 6px;
+}
+
+.supplement.pending {
+  opacity: 0.75;
+}
+
+.supplement.dropped {
+  border-style: dashed;
+  opacity: 0.55;
+}
+
+.supplement-label {
+  margin-right: 6px;
+  font-size: 11px;
+  color: rgb(255 255 255 / 60%);
+}
+
+.supplement-state {
+  margin-left: 8px;
+  font-size: 11px;
+  color: rgb(255 255 255 / 55%);
+}
+
 .message.assistant .bubble {
   background: linear-gradient(180deg, rgb(255 255 255 / 10%), rgb(255 255 255 / 6%));
   border: 1px solid rgb(255 255 255 / 8%);
@@ -751,6 +794,39 @@ svg {
   color: var(--text-dim);
 }
 
+/* 把正在执行的任务转到后台。几秒内能做完的不需要，过一会儿才出现 */
+.to-background {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 4px 11px;
+  font: inherit;
+  font-size: 11.5px;
+  color: #b9d4ff;
+  cursor: pointer;
+  background: rgb(91 157 255 / 10%);
+  border: 1px solid rgb(91 157 255 / 28%);
+  border-radius: 999px;
+  transition: background 0.15s;
+  animation: to-background-in 0.25s ease 2s backwards;
+}
+
+.to-background:hover {
+  background: rgb(91 157 255 / 20%);
+}
+
+.to-background svg {
+  width: 12px;
+  height: 12px;
+}
+
+@keyframes to-background-in {
+  from {
+    visibility: hidden;
+    opacity: 0;
+  }
+}
+
 /* 回复所使用的技能 */
 .skill-tags {
   display: flex;
@@ -782,6 +858,26 @@ svg {
   color: rgb(255 255 255 / 55%);
   background: rgb(255 255 255 / 6%);
   border-color: rgb(255 255 255 / 14%);
+}
+
+/* 这一轮的任务转到了后台 */
+.background-tag {
+  color: #9cc4ff;
+  background: rgb(91 157 255 / 12%);
+  border-color: rgb(91 157 255 / 28%);
+}
+
+.background-tag.failed,
+.background-tag.stopped,
+.background-tag.lost {
+  color: rgb(255 255 255 / 55%);
+  background: rgb(255 255 255 / 6%);
+  border-color: rgb(255 255 255 / 14%);
+}
+
+.background-tag svg {
+  fill: none;
+  stroke: currentcolor;
 }
 
 /* 桌宠主动说的话 */
@@ -939,227 +1035,6 @@ svg {
   display: block;
   max-height: 320px;
   overflow-y: auto;
-}
-
-/* ===== 授权请求 ===== */
-
-.message.assistant .message-body:has(.permission-card) {
-  width: 88%;
-  max-width: 88%;
-}
-
-.permission-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  align-self: stretch;
-  padding: 14px;
-  background:
-    radial-gradient(120% 100% at 0% 0%, rgb(251 191 36 / 12%), transparent 60%),
-    rgb(0 0 0 / 22%);
-  border: 1px solid rgb(251 191 36 / 35%);
-  border-radius: 14px;
-  animation: message-in 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.permission-head {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-}
-
-.permission-icon {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  color: #fbbf24;
-  background: rgb(251 191 36 / 14%);
-  border-radius: 10px;
-}
-
-.permission-icon svg {
-  width: 18px;
-  height: 18px;
-}
-
-.permission-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.permission-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.permission-reason {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: rgb(255 255 255 / 75%);
-}
-
-.permission-target {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  max-height: 120px;
-  margin: 0;
-  padding: 7px 10px;
-  overflow-y: auto;
-  font-size: 12px;
-  line-height: 1.6;
-  color: rgb(255 255 255 / 85%);
-  word-break: break-word;
-  white-space: pre-line;
-  background: rgb(255 255 255 / 6%);
-  border-radius: 8px;
-}
-
-/* 改动预览：标签在上，内容以等宽字体原样展示 */
-.permission-target.code {
-  flex-direction: column;
-  gap: 4px;
-  max-height: 240px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 11.5px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-}
-
-.permission-target span {
-  flex-shrink: 0;
-  color: var(--text-faint);
-}
-
-.permission-notice {
-  margin: 0;
-  font-size: 11px;
-  color: var(--text-dim);
-}
-
-/* 同一轮中还有其他操作排在后面等待确认 */
-.permission-queue {
-  color: rgb(251 191 36 / 85%);
-}
-
-.permission-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-.permission-button {
-  padding: 7px 14px;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  color: rgb(255 255 255 / 80%);
-  cursor: pointer;
-  background: rgb(255 255 255 / 7%);
-  border: 1px solid rgb(255 255 255 / 12%);
-  border-radius: 10px;
-  transition:
-    color 0.15s,
-    background 0.15s,
-    border-color 0.15s;
-}
-
-.permission-button:hover {
-  color: #fff;
-  background: rgb(255 255 255 / 12%);
-}
-
-.permission-button.primary {
-  color: #fff;
-  background: var(--accent-grad);
-  border-color: transparent;
-  box-shadow: 0 4px 12px rgb(91 120 255 / 30%);
-}
-
-.permission-button.primary:hover {
-  filter: brightness(1.08);
-}
-
-.permission-button:disabled {
-  cursor: default;
-  opacity: 0.5;
-  filter: none;
-}
-
-/* ===== 执行中途的提问：沿用授权卡片，换成蓝色以示区别 ===== */
-
-.message.assistant .message-body:has(.question-card) {
-  width: 88%;
-  max-width: 88%;
-}
-
-.question-card {
-  background:
-    radial-gradient(120% 100% at 0% 0%, rgb(91 157 255 / 14%), transparent 60%),
-    rgb(0 0 0 / 22%);
-  border-color: rgb(91 157 255 / 40%);
-}
-
-.question-card .permission-icon {
-  color: #7fb2ff;
-  background: rgb(91 157 255 / 14%);
-}
-
-.question-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.question-option {
-  max-width: 100%;
-  text-align: left;
-  word-break: break-word;
-  white-space: normal;
-}
-
-.question-option:hover {
-  border-color: rgb(91 157 255 / 50%);
-}
-
-.question-input {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.question-field {
-  flex: 1;
-  min-width: 0;
-  padding: 7px 10px;
-  font: inherit;
-  font-size: 13px;
-  color: #fff;
-  background: rgb(0 0 0 / 28%);
-  border: 1px solid rgb(255 255 255 / 12%);
-  border-radius: 10px;
-  outline: none;
-  transition: border-color 0.2s;
-  -webkit-user-select: text;
-  user-select: text;
-}
-
-.question-field:focus {
-  border-color: rgb(91 157 255 / 60%);
-}
-
-.question-hint {
-  align-self: center;
-  margin-right: auto;
-  font-size: 11px;
-  color: var(--text-faint);
 }
 
 /* ===== 技能结果卡片 ===== */
@@ -1676,7 +1551,8 @@ svg {
 
 /* ===== 错误提示 ===== */
 
-.error {
+/* 限定为 p：执行过程（AgentTrace）出错时根元素也有 error 类，不能套用这里的样式 */
+p.error {
   display: flex;
   gap: 8px;
   align-items: center;
@@ -1689,7 +1565,7 @@ svg {
   border-radius: 10px;
 }
 
-.error span {
+p.error span {
   flex: 1;
   word-break: break-word;
 }

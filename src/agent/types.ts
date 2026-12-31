@@ -46,6 +46,8 @@ export interface Skill {
    * 在界面中运行 Agent 时不使用这些技能
    */
   sidecarOnly?: boolean
+  /** 通常要运行几分钟的工具（如深度研究）：执行时界面自动把任务转到后台，用户可以接着聊天 */
+  longTools?: readonly string[]
   /**
    * 主动交互时可以使用的工具。内置技能在 proactive/skills.ts 中统一列出；
    * MCP 服务器的由用户在设置中选择（只有服务器声明为只读的工具）
@@ -92,7 +94,7 @@ export interface SkillContext extends SkillHost {
  * 涉及隐私或副作用的操作（如截取屏幕）执行前向用户请求的授权
  */
 export interface PermissionRequest {
-  /** 权限类型，如 screen-capture。用户选择「始终允许」后，同类请求不再询问 */
+  /** 权限类型，如 screen-capture。用户选择「始终允许」后，同类请求不再询问（有 scope 时只对这个范围） */
   kind: string
   /** 简短的标题，如「查看当前窗口」 */
   title: string
@@ -102,12 +104,45 @@ export interface PermissionRequest {
   target?: string
   /** 操作对象的说明文字，如「窗口」「内容」 */
   targetLabel?: string
-  /** 是否提供「始终允许」，默认提供 */
+  /** 是否提供整类的「始终允许」，默认提供 */
   allowAlways?: boolean
+  /**
+   * 「始终允许」的范围：有时「始终允许」只对这个范围内的同类操作（如写入某个文件夹中的文件），
+   * 不管 allowAlways。适合整类放行风险太大、但同一个范围内常常重复的操作
+   */
+  scope?: PermissionScope
   /** 补充说明，如数据会发送到哪里 */
   notice?: string
   /** 操作对象的展示方式：code 以等宽字体原样展示（保留缩进），适合改动预览 */
   targetFormat?: 'text' | 'code'
+}
+
+/** 「始终允许」的范围（见 PermissionRequest.scope 与 permissions.ts） */
+export interface PermissionScope {
+  /** 范围的标识：match 为 folder 时是文件夹的路径（其中的子文件夹也算），为 exact 时要完全相同（如应用的名称） */
+  key: string
+  /** 范围的说明，显示在按钮上（「始终允许」加上它）与设置中，如「写入「下载」文件夹中的文件」 */
+  label: string
+  match: 'folder' | 'exact'
+}
+
+/** 执行中用户补充的一条消息 */
+export interface UserInput {
+  id: string
+  text: string
+}
+
+/** 执行中用户补充的消息：工具执行阶段在下一次调用模型前取走（见 inbox.ts） */
+export interface UserInputQueue {
+  readonly size: number
+  take: () => UserInput[]
+}
+
+/** 用户对授权请求的回应 */
+export interface PermissionReply {
+  allowed: boolean
+  /** 拒绝时用户说明的原因或要求（如「别覆盖，另存一份」）：交给模型，照着调整做法后继续 */
+  feedback?: string
 }
 
 /**
@@ -128,7 +163,7 @@ export interface UserQuestion {
  * 由界面提供给技能使用的能力。未提供时，需要授权的操作一律视为被拒绝，也不能向用户提问
  */
 export interface SkillHost {
-  /** 向用户请求授权，返回是否允许 */
+  /** 向用户请求授权，返回是否允许（用户拒绝时说明的要求由执行模块另外交给模型，见 UserHost） */
   requestPermission?: (request: PermissionRequest) => Promise<boolean>
   /** 向用户提问并等待回答，返回用户的回答；用户跳过或超时没有回答时返回 null */
   askUser?: (question: UserQuestion) => Promise<string | null>
@@ -138,6 +173,14 @@ export interface SkillHost {
   attachAudios?: (audios: AudioRef[]) => void
   /** 更新界面上展示的进度，如「正在查看屏幕…」 */
   setStatus?: (status: string) => void
+}
+
+/**
+ * 界面提供给 Agent 的能力：与 SkillHost 相同，只是授权请求的回应带着用户拒绝时的说明（也可以只回答是否允许）。
+ * 执行模块把说明附在工具的结果中交给模型，技能只看到是否允许
+ */
+export interface UserHost extends Omit<SkillHost, 'requestPermission'> {
+  requestPermission?: (request: PermissionRequest) => Promise<boolean | PermissionReply>
 }
 
 /**
@@ -186,6 +229,8 @@ export interface AgentResult {
   error?: string
   /** 工具调用的轮数用完时任务还没完成，summary 是根据已有信息做的总结 */
   stepLimitReached?: boolean
+  /** 在原地打转（用相同的参数反复调用同一个工具）被停了下来，summary 是根据已有信息做的总结（见 loop.ts） */
+  stoppedForLoop?: boolean
   /** 执行计划的最终状态（LLM 用 update_plan 制定过计划时才有） */
   plan?: PlanStep[]
 }
@@ -196,23 +241,28 @@ export interface AgentResult {
  * - routed：意图识别完成
  * - skills-loaded：加载了技能（开始执行时预先加载的，或执行中用 load_skills 加载的），skills 为目前已加载的全部技能
  * - step-start / step-finish：工具执行阶段的一轮 LLM 调用（每轮可以调用若干工具）；
- *   summary 表示轮数用完后，不带工具、根据执行记录做总结的那一次调用
+ *   summary 表示轮数用完后（reason 为 loop 时是在原地打转被停下后），不再执行工具、根据执行过程做总结的那一次调用
  * - tool-input：模型正在编写工具的参数（如一段代码），chars 为已写的字数；只在开始时带有 toolName
  * - tool-call / tool-result：一次工具调用的开始与结束，用 toolCallId 对应
  * - plan：LLM 制定或更新了执行计划，steps 为最新的完整计划
+ * - retry：这一轮的模型请求出错了，delayMs 毫秒后重试（attempt 为第几次重试）；reason 为简短的原因（如「服务商限流」），
+ *   error 为错误信息。重试时接着之前完成的轮次做，这一轮中已经执行完的工具不会重复执行
+ * - user-input：工具执行阶段取走了用户在执行中补充的消息（见 AgentRunOptions.userInput），之后的轮次会照着调整
  */
 export type AgentEvent =
   | { type: 'routing', stage?: 'intent' | 'image' }
   | { type: 'routed', decision: RouteDecision }
   | { type: 'skills-loaded', skills: Skill[] }
-  | { type: 'step-start', summary?: boolean }
+  | { type: 'step-start', summary?: boolean, reason?: 'loop' }
   | { type: 'step-finish', finishReason: string, outputTokens?: number }
   | { type: 'tool-input', toolCallId: string, toolName: string, chars: number }
   | { type: 'tool-call', toolCallId: string, toolName: string, input: unknown }
   | { type: 'tool-result', toolCallId: string, record: ToolCallRecord }
   | { type: 'plan', steps: PlanStep[] }
+  | { type: 'retry', attempt: number, delayMs: number, reason: string, error: string }
+  | { type: 'user-input', inputs: UserInput[] }
 
-export interface AgentRunOptions extends SkillHost {
+export interface AgentRunOptions extends UserHost {
   model: LanguageModel
   /** 技能使用的外部能力（本机文件、待办、记忆等），见 host.ts */
   host: AgentHost
@@ -238,6 +288,11 @@ export interface AgentRunOptions extends SkillHost {
    * 可以传入 Promise：工具执行阶段开始前才会等待它，因此可以与意图识别并行准备
    */
   background?: string | Promise<string>
+  /**
+   * 执行中用户补充的消息（如「等等，别放桌面，放到下载里」）：工具执行阶段在下一次调用模型前取走，追加到消息的末尾，
+   * 取走时发出 user-input 事件。没有取走的（如判断为闲聊、执行已经结束）由界面另外处理
+   */
+  userInput?: UserInputQueue
   onEvent?: (event: AgentEvent) => void
   abortSignal?: AbortSignal
 }

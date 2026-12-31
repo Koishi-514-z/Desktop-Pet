@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed, onMounted, ref, watch } from 'vue'
@@ -25,7 +26,7 @@ export interface DockPosition {
 // 悬浮球默认停在右边、靠近底部
 export const DEFAULT_DOCK_POSITION: DockPosition = { side: 'right', y: 0.9 }
 
-// 显示 / 隐藏桌宠窗口的默认快捷键（格式见 ShortcutRecorder）
+// 显示 / 隐藏 Live2D 模型的默认快捷键（格式见 ShortcutRecorder）
 export const DEFAULT_TOGGLE_SHORTCUT = 'Ctrl+Alt+KeyS'
 
 export const useSceneStore = defineStore('scene', () => {
@@ -42,13 +43,21 @@ export const useSceneStore = defineStore('scene', () => {
   // 字幕一直显示、不自动隐藏（此时 subtitleHideDelay 不起作用）
   const subtitleNeverHide = useLocalStorage('settings/scene/subtitleNeverHide', false)
 
-  // 显示 / 隐藏桌宠窗口的全局快捷键，效果与托盘菜单的「显示 / 隐藏」相同（窗口隐藏时也能用）
+  // 是否显示 Live2D 模型：由快捷键切换，对话框、字幕、悬浮球等其他界面不受影响。
+  // 不保存，重新启动后总是显示。托盘的「显示 / 隐藏」是整个窗口，由 Rust 端处理，重新显示时模型也一起恢复
+  const modelVisible = ref(true)
+
+  // 显示 / 隐藏模型的全局快捷键
   const toggleShortcut = useLocalStorage('settings/scene/toggleShortcut', DEFAULT_TOGGLE_SHORTCUT)
   // 注册快捷键失败时的错误信息（如已被其他程序或桌宠的其他功能占用）
   const toggleShortcutError = ref('')
 
-  // 快捷键由 Rust 端注册（浏览器中没有全局快捷键）；改变时注销旧的、注册新的
+  // 快捷键由 Rust 端注册（浏览器中没有全局快捷键），按下时通知页面；改变时注销旧的、注册新的
   if (isTauri) {
+    listen<'toggle' | 'show'>('model-visibility', ({ payload }) => {
+      modelVisible.value = payload === 'show' || !modelVisible.value
+    }).catch((error) => console.error('无法接收显示 / 隐藏模型的通知', error))
+
     watch(toggleShortcut, async (shortcut) => {
       try {
         await invoke('set_toggle_shortcut', { shortcut })
@@ -92,6 +101,7 @@ export const useSceneStore = defineStore('scene', () => {
     showSubtitle,
     subtitleHideDelay,
     subtitleNeverHide,
+    modelVisible,
     toggleShortcut,
     toggleShortcutError,
     chatPanelSize,

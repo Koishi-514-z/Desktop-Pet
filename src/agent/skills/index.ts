@@ -1,6 +1,7 @@
 import type { Skill } from '@/agent/types'
 import { appsSkill } from '@/agent/skills/apps'
 import { audioSkill } from '@/agent/skills/audio'
+import { backgroundSkill } from '@/agent/skills/background'
 import { codingSkill } from '@/agent/skills/coding'
 import { datetimeSkill } from '@/agent/skills/datetime'
 import { diagnosticsSkill } from '@/agent/skills/diagnostics'
@@ -12,6 +13,7 @@ import { memorySkill } from '@/agent/skills/memory'
 import { officeSkill } from '@/agent/skills/office'
 import { researchSkill } from '@/agent/skills/research'
 import { scriptsSkill } from '@/agent/skills/scripts'
+import { schedulesSkill } from '@/agent/skills/schedules'
 import { screenSkill } from '@/agent/skills/screen'
 import { selectionSkill } from '@/agent/skills/selection'
 import { tasksSkill } from '@/agent/skills/tasks'
@@ -30,6 +32,7 @@ export const builtinSkills: readonly Skill[] = [
   memorySkill,
   knowledgeSkill,
   tasksSkill,
+  schedulesSkill,
   filesSkill,
   officeSkill,
   scriptsSkill,
@@ -40,3 +43,6 @@ export const builtinSkills: readonly Skill[] = [
   diagnosticsSkill,
   audioSkill,
 ]
+
+/** 不在设置中列出、按情况自动提供的技能：有任务在后台进行时才提供「后台任务」 */
+export const internalSkills: readonly Skill[] = [backgroundSkill]

@@ -194,8 +194,12 @@ export async function connectRemoteAgent(channel: TextChannel, options: RemoteAg
     runs.set(runId, entry)
     const onAbort = () => fire(rpc.cancel(runId))
     task.abortSignal?.addEventListener('abort', onAbort, { once: true })
+    let stopForwarding: (() => void) | undefined
     try {
-      const result = await request()
+      const pending = request()
+      // 用户在执行中补充的消息转发给这次运行（在开始运行的请求之后发出，Agent 进程那边已经有这次运行了）
+      stopForwarding = task.userInput?.forwardTo((input) => fire(rpc.steer(runId, input)))
+      const result = await pending
       return result && fromWireResult(result, task.skills)
     }
     catch (error) {
@@ -203,6 +207,7 @@ export async function connectRemoteAgent(channel: TextChannel, options: RemoteAg
       throw error
     }
     finally {
+      stopForwarding?.()
       task.abortSignal?.removeEventListener('abort', onAbort)
       if (runs.get(runId) === entry) runs.delete(runId)
     }
@@ -220,6 +225,7 @@ export async function connectRemoteAgent(channel: TextChannel, options: RemoteAg
       ...(task.requestedSkills ? { requestedSkills: task.requestedSkills } : {}),
       background: task.background !== undefined,
       callbacks: SKILL_HOST_NAMES.filter((name) => task[name] !== undefined),
+      ...(task.userInput ? { userInput: true } : {}),
       host: readHostState(host, options.settings?.()),
       ...(task.coding ? { coding: task.coding } : {}),
       ...(runOptions.tag !== undefined ? { tag: runOptions.tag } : {}),

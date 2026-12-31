@@ -5,6 +5,7 @@ import type { Skill, ToolDisplay } from '@/agent/types'
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getSkillContext } from '@/agent/context'
+import { folderScope } from '@/agent/permissions'
 import { formatDate } from '@/agent/utils'
 import { formatSize } from '@/files/format'
 
@@ -204,7 +205,9 @@ async function confirmAndWrite(options: ToolExecutionOptions, request: WriteRequ
     targetLabel: '改动',
     targetFormat: 'code',
     notice: preview.created ? '不会覆盖已有的文件；完成后可以在 设置 → 工具 中撤销' : '修改前会备份原文件；完成后可以在 设置 → 工具 中撤销',
+    // 不能整类始终允许；可以对这个文件夹始终允许（如一直在同一个项目文件夹中改文件）
     allowAlways: false,
+    scope: folderScope(preview.path),
   }) ?? false
   if (!allowed) return { written: false, message: '用户拒绝了这次文件操作，文件没有改动' }
 

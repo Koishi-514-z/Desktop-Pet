@@ -1,0 +1,88 @@
+/* 定时任务：概览沿用 SceneSetting.css，表单与列表沿用 TaskSetting.css，这里是不同的部分 */
+
+.create {
+  align-self: center;
+}
+
+/* ===== 表单 ===== */
+
+.field.repeat {
+  flex: 0 0 116px;
+}
+
+.day {
+  display: flex;
+  flex: 0 0 84px;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+
+.weekday {
+  min-width: 0;
+  padding: 7px 0;
+}
+
+.preview {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* ===== 列表 ===== */
+
+.schedule {
+  gap: 12px;
+  padding: 12px;
+}
+
+.schedule.off .title,
+.schedule.off .prompt {
+  opacity: 0.55;
+}
+
+/* 要做的事可能很长：只显示两行，悬停时看全文 */
+.prompt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.last-run.failed,
+.last-run.lost,
+.last-run.missed {
+  color: #fcd34d;
+}
+
+.last-run.running,
+.last-run.waiting {
+  color: #7dd3fc;
+}
+
+.schedule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.schedule-actions .small {
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.schedule-actions .small.danger:hover {
+  color: #ff8a8a;
+  border-color: rgb(255 107 107 / 40%);
+}

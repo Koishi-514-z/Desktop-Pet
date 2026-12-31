@@ -21,6 +21,7 @@ import ProactiveSetting from './settings/ProactiveSetting.vue'
 import UsageSetting from './settings/UsageSetting.vue'
 import FavoriteSetting from './settings/FavoriteSetting.vue'
 import TaskSetting from './settings/TaskSetting.vue'
+import ScheduleSetting from './settings/ScheduleSetting.vue'
 import KnowledgeSetting from './settings/KnowledgeSetting.vue'
 
 // 面板窄于这个宽度时，侧栏只显示图标（悬停显示页名）
@@ -215,6 +216,7 @@ onBeforeUnmount(() => {
           <ToolSetting v-else-if="activeTab === 'tools'" />
           <UsageSetting v-else-if="activeTab === 'usage'" />
           <TaskSetting v-else-if="activeTab === 'tasks'" />
+          <ScheduleSetting v-else-if="activeTab === 'schedules'" />
           <FavoriteSetting v-else-if="activeTab === 'favorites'" />
         </section>
       </div>

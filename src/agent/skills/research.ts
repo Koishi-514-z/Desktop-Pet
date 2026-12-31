@@ -10,6 +10,7 @@ import { markdownToHtml } from '@/research/markdown'
 import { PAGE_CHARS, runResearch } from '@/research/run'
 
 export const RESEARCH_SKILL_ID = 'research'
+const DEEP_RESEARCH_TOOL = 'deep_research'
 
 /** 每次搜索返回的结果数量 */
 const SEARCH_RESULTS = 8
@@ -46,11 +47,12 @@ export const researchSkill: Skill = {
   instructions: `- 用户要调研、研究、系统地对比，或者了解一个领域的现状，并且需要有出处的结论时，用 deep_research；只查一个简单的事实或一条新闻时用网页搜索，不要用深度研究。
 - topic 写清楚研究对象、范围（时间、地区、领域）与用户的目的，把对话中提到的要求都写进去；用户特别关心的方面写进 focus。主题太宽泛、又无法从对话推断用户想了解什么时，先用 ask_user 问一个问题（给出几个方向作为选项），否则直接开始。
 - depth 默认 standard；用户要求「深入」「全面」「详细」时用 deep（更慢，费用也更高）。
-- 深度研究需要几分钟，界面上会显示进度。研究需要网页搜索服务，没有配置时如实告诉用户在 设置 → 工具 中配置。
+- 深度研究需要几分钟，会自动转到后台进行，界面上会显示进度。研究需要网页搜索服务，没有配置时如实告诉用户在 设置 → 工具 中配置。
 - 用户要求保存报告时填写 saveTo（${SAVE_FORMATS}）；研究完成后才要求保存时用 save_research_report（reportId 见之前的工具调用记录，省略时为最近的一份）。要 Word 文档时，先保存为 .html，再用「Office 文档」技能让 Word 打开这个 HTML 另存为 .docx。
 - 报告会以卡片完整展示给用户。总结时说明主要结论、可靠性（多少发现有两个以上的独立网站支持、哪些只有单一来源或存在分歧）、哪些问题没有找到可靠资料；不要复述全文，也不要补充报告中没有的内容。`,
+  longTools: [DEEP_RESEARCH_TOOL],
   tools: {
-    deep_research: tool({
+    [DEEP_RESEARCH_TOOL]: tool({
       description: '对一个主题做深度研究：多轮搜索、阅读原文、记录引文、交叉验证与核验，生成每句都注明出处的研究报告，需要几分钟。报告以卡片完整展示，也可以同时保存为文件',
       inputSchema: z.object({
         topic: z.string().min(4).describe('研究主题：研究什么、范围（时间、地区、领域）、用户的目的，结合对话写清楚'),

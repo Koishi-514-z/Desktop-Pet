@@ -14,8 +14,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { createFakeHost, rootsHost } from '@/agent/__tests__/fake-host'
 import { decodeMessage, encodeMessage } from '@/agent/remote/protocol'
+import { backgroundSkill } from '@/agent/skills/background'
 import { serveAgent } from '@/agent/remote/server'
 import { getSkillContext } from '@/agent/context'
+import { UserInbox } from '@/agent/inbox'
+import { buildUserInputMessage, USER_INPUT_HEADER } from '@/agent/prompts'
 import { connectRemoteAgent } from '@/host/remote'
 import { usageMiddleware } from '@/utils/language-models'
 
@@ -193,6 +196,7 @@ function stateHost(overrides: Parameters<typeof createFakeHost>[0] = {}): AgentH
     office: { support: () => null, ...overrides.office },
     web: { canSearch: () => true, ...overrides.web },
     knowledge: { documents: () => [], canEmbed: () => false, ...overrides.knowledge },
+    background: { tasks: () => [], ...overrides.background },
   })
 }
 
@@ -302,6 +306,16 @@ describe('在 Agent 进程中运行', () => {
     await vi.waitFor(() => expect(setStatus).toHaveBeenCalledWith('正在保存笔记…'))
   })
 
+  it('管理后台任务：Agent 进程中看到的是运行开始时的任务列表，停止时转给界面', async () => {
+    const stop = vi.fn<AgentHost['background']['stop']>(async () => {})
+    const host = stateHost({ background: { tasks: () => [{ id: 'a1', title: '调研开源 TTS', startedAt: 0, progress: '', steerable: true }], stop } })
+    const { agent } = await connect(host, {}, undefined, { skills: [backgroundSkill] })
+
+    const result = await agent.run(task({ skills: [backgroundSkill], directCall: { skillId: 'background', toolName: 'stop_background_task', input: { id: 'a1' } } }))
+    expect(result?.toolCalls[0]?.output).toEqual({ stopped: '调研开源 TTS' })
+    expect(stop).toHaveBeenCalledWith('a1')
+  })
+
   it('界面没有提供授权请求时，Agent 进程中也没有', async () => {
     const { agent } = await connect(stateHost())
     const result = await agent.run(task({ directCall: { skillId: 'probe', toolName: 'save_note', input: { path: '文档/笔记.txt' } } }))
@@ -334,6 +348,38 @@ describe('在 Agent 进程中运行', () => {
     expect(events.find((event) => event.type === 'skills-loaded')).toEqual({ type: 'skills-loaded', skills: [skill] })
     expect(onUsage).toHaveBeenCalledWith({ providerId: 'test', providerName: '测试', modelId: 'router' }, expect.anything())
     expect(onUsage).toHaveBeenCalledWith({ providerId: 'test', providerName: '测试', modelId: 'executor' }, expect.anything())
+  })
+
+  it('执行中补充的消息转发给 Agent 进程中的这次运行，下一次调用模型前交给模型；拒绝授权时的说明也传过去', async () => {
+    const router = scriptedModel([text('{"task": true, "skills": ["probe"], "reason": "要保存笔记"}')])
+    const executor = scriptedModel([call('save_note', { path: '文档/桌面.txt' }), call('save_note', { path: '文档/笔记.txt' }), text('换了个地方保存')])
+    const { agent } = await connect(stateHost(), { router: router.model, executor: executor.model })
+    const inbox = new UserInbox()
+    const events: AgentEvent[] = []
+    let asked = 0
+
+    const result = await agent.run(task({
+      models: { executor: spec('executor'), router: spec('router') },
+      userInput: inbox,
+      // 第一次请求授权时：补充一条消息，并拒绝、说明原因
+      requestPermission: async () => {
+        if (++asked > 1) return true
+        inbox.push({ id: 's1', text: '别放桌面' })
+        return { allowed: false, feedback: '不要放桌面' }
+      },
+      onEvent: (event) => events.push(event),
+    }))
+
+    expect(executor.calls).toHaveLength(3)
+    expect(executor.calls[0]!.prompt.find((message) => message.role === 'system')?.content).toContain(USER_INPUT_HEADER)
+    expect(JSON.stringify(executor.calls[1]!.prompt.at(-1))).toContain(JSON.stringify(buildUserInputMessage(['别放桌面'])).slice(1, -1))
+    expect(result?.toolCalls[0]?.output).toMatchObject({ granted: false, userFeedback: '不要放桌面' })
+    expect(result?.toolCalls[1]?.output).toMatchObject({ granted: true })
+    expect(result?.summary).toBe('换了个地方保存')
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'user-input', inputs: [{ id: 's1', text: '别放桌面' }] }))
+    // 运行结束后不再转发
+    inbox.push({ id: 's2', text: '晚了' })
+    expect(inbox.size).toBe(1)
   })
 
   it('主动交互：技能只保留读取信息的工具，不请求授权', async () => {

@@ -138,6 +138,8 @@ ${LAYOUTS.map((layout) => `  - ${layout}：${LAYOUT_DESCRIPTIONS[layout]}`).join
             target: name,
             targetLabel: '窗口',
             notice: '相当于点窗口的关闭按钮，有未保存的内容时应用会提示保存',
+            // 「始终允许」只对这个应用的窗口
+            scope: { key: window.app, label: `关闭「${window.app}」的窗口`, match: 'exact' },
           }) ?? false
           if (!allowed) return { done: false, window: name, message: '用户没有同意关闭这个窗口' }
         }

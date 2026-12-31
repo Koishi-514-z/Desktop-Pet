@@ -32,6 +32,7 @@ import type {
 import type { AddOutcome, KnowledgeDocument, SearchHit } from '@/knowledge/types'
 import type { ListedMemory, Memory, MemoryCategory, SearchResult as MemorySearchResult } from '@/memory/types'
 import type { StoredReport } from '@/research/types'
+import type { Schedule, ScheduleInput, SchedulePatch } from '@/schedules/model'
 import type { Task, TaskInput } from '@/tasks/model'
 import type { AppWindow, InstalledApp, Monitor, WindowAction, WindowRect } from '@/utils/apps'
 import type { AudioRef, ExtractedText, ImageRef, StoredAudio, StoredImage, Transcript } from '@/utils/attachments'
@@ -63,8 +64,10 @@ export interface AgentHost {
   web: WebHost
   research: ResearchHost
   tasks: TasksHost
+  schedules: SchedulesHost
   memory: MemoryHost
   knowledge: KnowledgeHost
+  background: BackgroundHost
 }
 
 /** 授权文件夹中的文件（Rust 端会再次校验路径是否在授权的文件夹中） */
@@ -219,6 +222,17 @@ export interface TasksHost {
   delete: (ids: string[]) => Promise<Task[]>
 }
 
+/** 定时任务：到时间由界面在后台运行 */
+export interface SchedulesHost {
+  list: () => Promise<Schedule[]>
+  create: (input: ScheduleInput) => Promise<Schedule>
+  update: (id: string, patch: SchedulePatch) => Promise<Schedule>
+  /** 删除定时任务，返回删除了的 */
+  delete: (ids: string[]) => Promise<Schedule[]>
+  /** 现在就运行一次（不等它做完） */
+  run: (id: string) => Promise<void>
+}
+
 /** 长期记忆 */
 export interface MemoryHost {
   list: (options: { category?: MemoryCategory, limit?: number }) => Promise<ListedMemory[]>
@@ -244,4 +258,26 @@ export interface KnowledgeHost {
   /** 等待新加入的文档生成向量，超时返回 false（在后台继续） */
   waitForIndexing: (timeout: number) => Promise<boolean>
   remove: (ids: number[]) => Promise<number>
+}
+
+/** 一个正在后台进行的任务（如深度研究） */
+export interface BackgroundTaskInfo {
+  id: string
+  /** 用户当时的请求，如「调研一下开源 TTS」 */
+  title: string
+  startedAt: number
+  /** 最近的进度，如「深度研究：阅读网页」；还没有时为空 */
+  progress: string
+  /** 是否可以补充要求 */
+  steerable: boolean
+}
+
+/** 后台任务：用户转到后台，或者因为要运行很久自动转到后台的任务，由界面管理 */
+export interface BackgroundHost {
+  /** 正在进行的后台任务 */
+  tasks: () => BackgroundTaskInfo[]
+  /** 给任务补充要求：任务当前这一步做完后会看到 */
+  steer: (id: string, text: string) => Promise<void>
+  /** 停止任务，已经做的部分不再汇报 */
+  stop: (id: string) => Promise<void>
 }

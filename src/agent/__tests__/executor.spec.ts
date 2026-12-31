@@ -1,12 +1,21 @@
 import type { PlanStatus } from '@/agent/plan'
-import type { AgentEvent, Skill } from '@/agent/types'
-import { simulateReadableStream, tool } from 'ai'
+import type { AgentEvent, PermissionReply, PermissionRequest, Skill, SkillContext } from '@/agent/types'
+import { APICallError, simulateReadableStream, tool } from 'ai'
 import { MockLanguageModelV3 } from 'ai/test'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { createFakeHost } from '@/agent/__tests__/fake-host'
-import { preloadedSkills, runAgent } from '@/agent'
+import { getSkillContext, preloadedSkills, runAgent } from '@/agent'
+import { UserInbox } from '@/agent/inbox'
+import { buildUserInputMessage, USER_INPUT_HEADER } from '@/agent/prompts'
+import { sleep } from '@/agent/retry'
 import { applyAgentEvent, createTrace } from '@/agent/trace'
+
+// 出错重试时不真的等待
+vi.mock('@/agent/retry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/agent/retry')>(),
+  sleep: vi.fn<(ms: number, signal?: AbortSignal) => Promise<void>>(async () => {}),
+}))
 
 const host = createFakeHost()
 
@@ -16,8 +25,8 @@ type GenerateResult = Awaited<ReturnType<MockLanguageModelV3['doGenerate']>>
 type Content = GenerateResult['content'][number]
 type StreamPart = Awaited<ReturnType<MockLanguageModelV3['doStream']>>['stream'] extends ReadableStream<infer T> ? T : never
 type FinishReason = GenerateResult['finishReason']['unified']
-// 预设的回复：partial 表示输出超过长度上限时没写完的工具调用；Error 表示接口出错
-type Scripted = (GenerateResult & { partial?: { toolName: string, input: string } }) | Error
+// 预设的回复：partial 表示输出超过长度上限时没写完的工具调用；failure 表示输出了一部分后连接中断；Error 表示接口出错
+type Scripted = (GenerateResult & { partial?: { toolName: string, input: string }, failure?: unknown }) | Error
 
 // 两个简化的技能：先读出图片中的文字，才知道要写文档
 const writeDocument = vi.fn<(input: { title: string }) => Promise<{ saved: string }>>(async ({ title }) => ({ saved: `${title}.docx` }))
@@ -76,6 +85,8 @@ const parallel = (...items: [toolName: string, input: unknown][]) => reply(
 )
 // 输出超过长度上限：工具调用只写了一部分。OpenAI 兼容的接口会丢弃没写完的工具调用
 const truncated = (toolName: string, input: string): Scripted => ({ ...reply([], 'length'), partial: { toolName, input } })
+// 输出了 result 的内容（如工具调用）之后连接中断
+const broken = (result: GenerateResult, failure: unknown): Scripted => ({ ...result, failure })
 
 /** 把预设的回复转换成流式输出（工具执行阶段使用流式输出） */
 function toStream(result: Exclude<Scripted, Error>): ReadableStream<StreamPart> {
@@ -99,12 +110,22 @@ function toStream(result: Exclude<Scripted, Error>): ReadableStream<StreamPart> 
       { type: 'tool-input-delta', id: 'partial', delta: result.partial.input },
     )
   }
+  if (result.failure !== undefined) {
+    // 逐个输出后出错（直接在 start 中出错会丢弃还没读取的内容）
+    let index = 0
+    return new ReadableStream<StreamPart>({
+      pull: (controller) => {
+        if (index < parts.length) controller.enqueue(parts[index++]!)
+        else controller.error(result.failure)
+      },
+    })
+  }
   parts.push({ type: 'finish', finishReason: result.finishReason, usage: result.usage })
   return simulateReadableStream({ chunks: parts })
 }
 
-/** 依次返回预设的回复，并记录每次调用时的系统提示与可用的工具 */
-function scriptedModel(replies: Scripted[]) {
+/** 依次返回预设的回复，并记录每次调用时的系统提示与可用的工具；provider 为模型的服务商（如 anthropic.messages） */
+function scriptedModel(replies: Scripted[], provider?: string) {
   const calls: CallOptions[] = []
   const next = (options: CallOptions) => {
     calls.push(options)
@@ -114,6 +135,7 @@ function scriptedModel(replies: Scripted[]) {
     return result
   }
   const model = new MockLanguageModelV3({
+    ...(provider ? { provider } : {}),
     // 意图识别一次生成；工具执行流式生成
     doGenerate: async (options) => next(options),
     doStream: async (options) => ({ stream: toStream(next(options)) }),
@@ -123,6 +145,11 @@ function scriptedModel(replies: Scripted[]) {
 
 const systemOf = (options: CallOptions) => options.prompt.find((message) => message.role === 'system')?.content ?? ''
 const toolsOf = (options: CallOptions) => (options.tools ?? []).map((item) => item.name).sort()
+// 最后一条消息是用户消息时，其中的文字
+function lastUserText(options: CallOptions): string {
+  const last = options.prompt.at(-1)
+  return last?.role === 'user' ? last.content.map((part) => (part.type === 'text' ? part.text : '')).join('') : ''
+}
 // 执行阶段可用的工具：制定计划的 update_plan 一直可用
 const executorTools = (...names: string[]) => [...names, 'update_plan'].sort()
 
@@ -450,8 +477,9 @@ describe('先计划，做完再验证', () => {
     const { executeSkills } = await import('@/agent/executor')
     const result = await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill], 2)
 
-    const summary = systemOf(calls[2]!)
-    expect(summary).toContain('# 执行计划（最新状态）\n1. [进行中] 写周报\n2. [未开始] 检查写好的文档')
+    // 总结的说明附在消息末尾
+    const summary = lastUserText(calls[2]!)
+    expect(summary).toContain('执行计划（最新状态）：\n1. [进行中] 写周报\n2. [未开始] 检查写好的文档')
     expect(summary).toContain('按执行计划说明完成了哪些步骤')
     expect(result).toMatchObject({ stepLimitReached: true, plan: [{ status: 'in_progress' }, { status: 'pending' }] })
   })
@@ -694,7 +722,7 @@ describe('流式执行', () => {
     expect(traceStats(trace)).toMatchObject({ rounds: 5, toolCalls: 4, failed: 0 })
   })
 
-  it('轮数用完时不带工具再调用一次，根据执行记录总结', async () => {
+  it('轮数用完时再进行一轮总结：带着之前的消息与工具定义，但不让调用工具，说明附在消息末尾', async () => {
     writeDocument.mockClear()
     const { createTrace, applyAgentEvent } = await import('@/agent/trace')
     const { model, calls } = scriptedModel([
@@ -713,14 +741,19 @@ describe('流式执行', () => {
     expect(writeDocument).toHaveBeenCalledTimes(2)
     // 系统提示中说明了这次的轮数
     expect(systemOf(calls[0]!)).toContain('这次最多可以进行 2 轮工具调用')
-    // 总结时没有工具，执行记录写在系统提示中，消息只有对话的文字
+    // 工具定义与系统提示不变（提示词缓存仍然可以命中），用 toolChoice 禁止调用
     const summary = calls[2]!
-    expect(toolsOf(summary)).toEqual([])
-    expect(systemOf(summary)).toContain('# 本次执行的记录')
-    expect(systemOf(summary)).toContain('- 调用 write_document：title: 二月')
-    const dialog = summary.prompt.filter((message) => message.role !== 'system')
-    expect(dialog.map((message) => message.role)).toEqual(['user'])
-    expect(JSON.stringify(dialog)).toContain('写一份很长的周报')
+    expect(toolsOf(summary)).toEqual(executorTools('write_document'))
+    expect(summary.toolChoice).toEqual({ type: 'none' })
+    expect(calls[1]!.toolChoice).toEqual({ type: 'auto' })
+    expect(systemOf(summary)).toBe(systemOf(calls[1]!))
+    // 带着之前的全部消息（工具调用与结果），末尾说明要总结
+    const dialog = JSON.stringify(summary.prompt)
+    expect(dialog).toContain('写一份很长的周报')
+    expect(dialog).toContain('二月.docx')
+    expect(lastUserText(summary)).toContain('工具调用轮数已经用完了')
+    // 之前的轮次没有这条说明
+    expect(JSON.stringify(calls[1]!.prompt)).not.toContain('工具调用轮数已经用完了')
     expect(result).toMatchObject({ summary: '写好了一月和二月的周报，三月的还没写', stepLimitReached: true })
     expect(result.toolCalls).toHaveLength(2)
     // 执行过程中显示为「总结」，不算作一轮工具调用
@@ -729,19 +762,20 @@ describe('流式执行', () => {
 
   it('复杂的任务允许更多轮的工具调用', async () => {
     writeDocument.mockClear()
-    const { COMPLEX_MAX_STEPS } = await import('@/agent/executor')
-    const rounds = 15
+    const { COMPLEX_MAX_STEPS, DEFAULT_MAX_STEPS } = await import('@/agent/executor')
+    // 比一般任务的上限多
+    const rounds = DEFAULT_MAX_STEPS + 5
     const { model, calls } = scriptedModel([
       text('{"task": true, "complex": true, "reason": "要写很多份文档"}'),
       call('load_skills', { skillIds: ['document'], reason: '要写文档' }),
       ...Array.from({ length: rounds }, (_, i) => call('write_document', { title: `第 ${i + 1} 份` })),
-      text('写好了 15 份'),
+      text(`写好了 ${rounds} 份`),
     ])
     const result = await runAgent({ host, model, messages, skills: [documentSkill] })
 
     expect(systemOf(calls[1]!)).toContain(`这次最多可以进行 ${COMPLEX_MAX_STEPS} 轮工具调用`)
     expect(writeDocument).toHaveBeenCalledTimes(rounds)
-    expect(result).toMatchObject({ summary: '写好了 15 份' })
+    expect(result).toMatchObject({ summary: `写好了 ${rounds} 份` })
     expect(result?.stepLimitReached).toBeUndefined()
   })
 
@@ -754,9 +788,9 @@ describe('流式执行', () => {
       name: '大文件',
       description: '读取很大的文件',
       instructions: '用 read_big 读取',
-      tools: { read_big: tool({ description: '读取', inputSchema: z.object({}), execute: async () => ({ path: 'D:\\big.txt', content: big }) }) },
+      tools: { read_big: tool({ description: '读取', inputSchema: z.object({ part: z.number() }), execute: async () => ({ path: 'D:\\big.txt', content: big }) }) },
     }
-    const { model, calls } = scriptedModel([call('read_big', {}), call('read_big', {}), call('read_big', {}), text('读完了')])
+    const { model, calls } = scriptedModel([call('read_big', { part: 1 }), call('read_big', { part: 2 }), call('read_big', { part: 3 }), text('读完了')])
     const { executeSkills } = await import('@/agent/executor')
     await executeSkills({ host, model, messages, skills: [bigSkill] }, [bigSkill])
 
@@ -770,10 +804,371 @@ describe('流式执行', () => {
     expect(count(calls[3]!, 'D:\\\\big.txt')).toBe(3)
   })
 
-  it('接口出错时报告真正的错误', async () => {
-    const { model } = scriptedModel([new Error('401 Unauthorized')])
+  it('Anthropic 的模型收到 toolChoice none 时会去掉工具定义：只在消息末尾说明，调用了也不会执行', async () => {
+    writeDocument.mockClear()
+    const { model, calls } = scriptedModel([
+      call('write_document', { title: '一月' }),
+      reply([
+        { type: 'text', text: '写好了一月的周报' },
+        { type: 'tool-call', toolCallId: 'call-again', toolName: 'write_document', input: '{"title":"二月"}' },
+      ], 'tool-calls'),
+    ], 'anthropic.messages')
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill], 1)
+
+    expect(calls).toHaveLength(2)
+    expect(calls[1]!.toolChoice).toEqual({ type: 'auto' })
+    expect(toolsOf(calls[1]!)).toEqual(executorTools('write_document'))
+    expect(lastUserText(calls[1]!)).toContain('工具调用轮数已经用完了')
+    expect(writeDocument).toHaveBeenCalledTimes(1)
+    // 被拒绝执行的调用不作为工具调用的结果
+    expect(result).toMatchObject({ summary: '写好了一月的周报', stepLimitReached: true })
+    expect(result.toolCalls).toHaveLength(1)
+  })
+})
+
+describe('拒绝时说明要怎么做', () => {
+  const messages = [{ role: 'user' as const, content: '把 a.txt 和 b.txt 改一下' }]
+  const guardedWrite = vi.fn<(input: { path: string }, context: SkillContext) => Promise<unknown>>()
+  const guardedSkill: Skill = {
+    id: 'guarded',
+    name: '写文件',
+    description: '写文件前请求授权',
+    instructions: '用 guarded_write 写文件',
+    tools: {
+      guarded_write: tool({
+        description: '写文件',
+        inputSchema: z.object({ path: z.string() }),
+        execute: async (input, options) => guardedWrite(input, getSkillContext(options)),
+      }),
+    },
+  }
+  guardedWrite.mockImplementation(async ({ path }, context) => {
+    const allowed = await context.requestPermission?.({ kind: 'files-write', title: `覆盖「${path}」`, reason: '测试' }) ?? false
+    return allowed ? { written: true, path } : { written: false, message: '用户拒绝了这次文件操作，文件没有改动' }
+  })
+
+  it('说明附在被拒绝的那次调用的结果中交给模型；技能只看到是否允许', async () => {
+    const { model, calls } = scriptedModel([
+      parallel(['guarded_write', { path: 'a.txt' }], ['guarded_write', { path: 'b.txt' }]),
+      text('b.txt 改好了；a.txt 按你说的没有覆盖'),
+    ])
+    const requestPermission = vi.fn<(request: PermissionRequest) => Promise<PermissionReply>>(async (request) => (request.title.includes('a.txt') ? { allowed: false, feedback: '别覆盖，另存一份' } : { allowed: true }))
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [guardedSkill], requestPermission }, [guardedSkill])
+
+    expect(requestPermission).toHaveBeenCalledTimes(2)
+    const [denied, allowed] = result.toolCalls
+    expect(denied!.output).toMatchObject({ written: false, userFeedback: '别覆盖，另存一份' })
+    expect(allowed!.output).toEqual({ written: true, path: 'b.txt' })
+    const prompt = JSON.stringify(calls[1]!.prompt)
+    expect(prompt).toContain('别覆盖，另存一份')
+    expect(prompt).toContain('不要原样重试被拒绝的操作')
+  })
+
+  it('宿主只回答是否允许时照常使用', async () => {
+    const { model } = scriptedModel([call('guarded_write', { path: 'a.txt' }), text('好了')])
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [guardedSkill], requestPermission: async () => true }, [guardedSkill])
+    expect(result.toolCalls[0]!.output).toEqual({ written: true, path: 'a.txt' })
+  })
+})
+
+describe('原地打转', () => {
+  const messages = [{ role: 'user' as const, content: '写一月的周报' }]
+
+  it('用相同的参数连续第 3 次调用时不执行，提醒模型换一种做法', async () => {
+    writeDocument.mockClear()
+    const { model, calls } = scriptedModel([
+      call('write_document', { title: '一月' }),
+      call('write_document', { title: '一月' }),
+      call('write_document', { title: '一月' }),
+      text('一月的周报已经写好了'),
+    ])
     const { executeSkills } = await import('@/agent/executor')
     const result = await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill])
+
+    expect(writeDocument).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(calls[3]!.prompt)).toContain('已经连续 2 次用完全相同的参数调用 write_document')
+    // 没有执行的调用不作为工具调用的结果
+    expect(result.toolCalls).toHaveLength(2)
+    expect(result).toMatchObject({ summary: '一月的周报已经写好了' })
+    expect(result.stoppedForLoop).toBeUndefined()
+  })
+
+  it('提醒后仍然重复时停止执行工具，进行一轮总结', async () => {
+    writeDocument.mockClear()
+    const { model, calls } = scriptedModel([
+      ...Array.from({ length: 4 }, () => call('write_document', { title: '一月' })),
+      text('一月的周报写好了，但一直在重复保存'),
+    ])
+    const trace = createTrace()
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill], onEvent: (event) => applyAgentEvent(trace, event) }, [documentSkill])
+
+    expect(writeDocument).toHaveBeenCalledTimes(2)
+    expect(calls).toHaveLength(5)
+    const summary = calls[4]!
+    expect(summary.toolChoice).toEqual({ type: 'none' })
+    expect(lastUserText(summary)).toContain('反复调用同一个工具')
+    expect(result).toMatchObject({ summary: '一月的周报写好了，但一直在重复保存', stoppedForLoop: true })
+    expect(result.stepLimitReached).toBeUndefined()
+    expect(trace.nodes.at(-1)).toMatchObject({ kind: 'step', summary: true, stopReason: 'loop' })
+  })
+})
+
+describe('执行中补充消息', () => {
+  const messages = [{ role: 'user' as const, content: '写一月的周报' }]
+
+  it('开始前就有的补充消息合并进最后一条用户消息；系统提示说明以补充的要求为准', async () => {
+    const inbox = new UserInbox()
+    inbox.push({ id: 's1', text: '标题用英文' })
+    const { model, calls } = scriptedModel([call('write_document', { title: 'January' }), text('写好了')])
+    const events: AgentEvent[] = []
+    const { executeSkills } = await import('@/agent/executor')
+    await executeSkills({ host, model, messages, skills: [documentSkill], userInput: inbox, onEvent: (event) => events.push(event) }, [documentSkill])
+
+    const first = calls[0]!
+    // 部分服务商要求用户与模型的消息交替出现：合并进去，而不是再加一条用户消息
+    expect(first.prompt.filter((message) => message.role === 'user')).toHaveLength(1)
+    expect(lastUserText(first)).toContain(`写一月的周报\n\n${buildUserInputMessage(['标题用英文'])}`)
+    expect(systemOf(first)).toContain(`以「${USER_INPUT_HEADER}」开头`)
+    expect(events).toContainEqual({ type: 'user-input', inputs: [{ id: 's1', text: '标题用英文' }] })
+    expect(inbox.size).toBe(0)
+  })
+
+  it('界面不支持补充消息时，系统提示中没有相应的说明', async () => {
+    const { model, calls } = scriptedModel([text('好的')])
+    const { executeSkills } = await import('@/agent/executor')
+    await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill])
+    expect(systemOf(calls[0]!)).not.toContain(USER_INPUT_HEADER)
+  })
+
+  it('执行工具时补充的消息，在这一轮结束后追加到消息末尾，带着之前的轮次接着做', async () => {
+    const inbox = new UserInbox()
+    writeDocument.mockClear()
+    writeDocument.mockImplementationOnce(async ({ title }) => {
+      inbox.push({ id: 's1', text: '再写一份二月的' })
+      return { saved: `${title}.docx` }
+    })
+    const { model, calls } = scriptedModel([
+      call('write_document', { title: '一月' }),
+      call('write_document', { title: '二月' }),
+      text('一月和二月的周报都写好了'),
+    ])
+    const events: AgentEvent[] = []
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill], userInput: inbox, onEvent: (event) => events.push(event) }, [documentSkill])
+
+    expect(calls).toHaveLength(3)
+    const second = calls[1]!
+    expect(lastUserText(second)).toBe(buildUserInputMessage(['再写一份二月的']))
+    // 之前的轮次（工具调用与结果）还在
+    expect(JSON.stringify(second.prompt)).toContain('一月.docx')
+    expect(writeDocument).toHaveBeenCalledTimes(2)
+    expect(result.toolCalls.map((item) => item.input)).toEqual([{ title: '一月' }, { title: '二月' }])
+    expect(result.summary).toBe('一月和二月的周报都写好了')
+    expect(events.filter((event) => event.type === 'user-input')).toHaveLength(1)
+  })
+
+  it('模型已经写完总结时才补充的消息，也带着总结接着做', async () => {
+    const inbox = new UserInbox()
+    const { model, calls } = scriptedModel([
+      call('write_document', { title: '一月' }),
+      text('一月的周报写好了'),
+      call('write_document', { title: 'January' }),
+      text('改成英文标题另存了一份'),
+    ])
+    let started = 0
+    const onEvent = (event: AgentEvent) => {
+      // 第二轮（写总结的那一轮）开始时补充
+      if (event.type === 'step-start' && ++started === 2) inbox.push({ id: 's1', text: '标题用英文' })
+    }
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill], userInput: inbox, onEvent }, [documentSkill])
+
+    expect(calls).toHaveLength(4)
+    const third = calls[2]!
+    expect(lastUserText(third)).toBe(buildUserInputMessage(['标题用英文']))
+    expect(JSON.stringify(third.prompt)).toContain('一月的周报写好了')
+    expect(result.summary).toBe('改成英文标题另存了一份')
+  })
+
+  it('轮数用完、正在总结时不再接收补充的消息，留给下一轮对话', async () => {
+    const inbox = new UserInbox()
+    const { model, calls } = scriptedModel([call('write_document', { title: '一月' }), text('写好了一月的，轮数用完了')])
+    const onEvent = (event: AgentEvent) => {
+      if (event.type === 'step-start' && event.summary) inbox.push({ id: 's1', text: '还有二月的' })
+    }
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill], userInput: inbox, onEvent }, [documentSkill], 1)
+
+    expect(calls).toHaveLength(2)
+    expect(result).toMatchObject({ summary: '写好了一月的，轮数用完了', stepLimitReached: true })
+    expect(inbox.take()).toEqual([{ id: 's1', text: '还有二月的' }])
+  })
+})
+
+describe('出错重试', () => {
+  const messages = [{ role: 'user' as const, content: '写一月和二月的周报' }]
+  const apiError = (statusCode: number, message: string, headers?: Record<string, string>) =>
+    new APICallError({ message, url: 'https://api.example.com/v1/chat/completions', requestBodyValues: {}, statusCode, responseHeaders: headers })
+
+  it('服务商限流时按要求等待后重试，接着之前完成的轮次做', async () => {
+    writeDocument.mockClear()
+    vi.mocked(sleep).mockClear()
+    const { model, calls } = scriptedModel([
+      call('write_document', { title: '一月' }),
+      apiError(429, 'Too Many Requests', { 'retry-after': '3' }),
+      call('write_document', { title: '二月' }),
+      text('写好了两份'),
+    ])
+    const events: AgentEvent[] = []
+    const statuses: string[] = []
+    const trace = createTrace()
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({
+      host,
+      model,
+      messages,
+      skills: [documentSkill],
+      setStatus: (status) => statuses.push(status),
+      onEvent: (event) => {
+        events.push(event)
+        applyAgentEvent(trace, event)
+      },
+    }, [documentSkill])
+
+    // 完成了的轮次不重做：重试时带着第一轮的调用与结果
+    expect(writeDocument.mock.calls.map(([input]) => input.title)).toEqual(['一月', '二月'])
+    expect(calls).toHaveLength(4)
+    expect(JSON.stringify(calls[2]!.prompt)).toContain('一月.docx')
+    expect(sleep).toHaveBeenCalledWith(3000, undefined)
+    expect(events).toContainEqual({ type: 'retry', attempt: 1, delayMs: 3000, reason: '服务商限流', error: 'Too Many Requests' })
+    expect(statuses).toContain('正在使用技能：Office 文档（服务商限流，3 秒后重试）')
+    expect(result.error).toBeUndefined()
+    expect(result.summary).toBe('写好了两份')
+    expect(result.toolCalls).toHaveLength(2)
+    // 执行过程中，重试的一轮显示为一轮，注明重试了几次
+    const steps = trace.nodes.filter((node) => node.kind === 'step')
+    expect(steps.map((step) => [step.finishReason, step.retries])).toEqual([['tool-calls', undefined], ['tool-calls', 1], ['stop', undefined]])
+    expect(steps[1]).toMatchObject({ retryReason: '服务商限流' })
+    expect(steps[1]!.retryAt).toBeUndefined()
+  })
+
+  it('一轮中途连接中断时，已经执行的工具不再重复执行', async () => {
+    writeDocument.mockClear()
+    const { model, calls } = scriptedModel([
+      broken(call('write_document', { title: '一月' }), new TypeError('terminated')),
+      call('write_document', { title: '二月' }),
+      text('写好了两份'),
+    ])
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill])
+
+    expect(writeDocument.mock.calls.map(([input]) => input.title)).toEqual(['一月', '二月'])
+    // 中断的那一轮中执行完的调用与结果补进了历史
+    const retry = calls[1]!.prompt
+    expect(retry.map((message) => message.role)).toEqual(['system', 'user', 'assistant', 'tool'])
+    expect(JSON.stringify(retry)).toContain('一月.docx')
+    expect(result.error).toBeUndefined()
+    expect(result.summary).toBe('写好了两份')
+    expect(result.toolCalls.map((item) => item.output)).toEqual([{ saved: '一月.docx' }, { saved: '二月.docx' }])
+  })
+
+  it('上下文超过模型的上限时，精简较早的工具结果后重试，只保留最近一轮的结果', async () => {
+    vi.mocked(sleep).mockClear()
+    const big = 'x'.repeat(30_000)
+    const bigSkill: Skill = {
+      id: 'big',
+      name: '大文件',
+      description: '读取很大的文件',
+      instructions: '用 read_big 读取',
+      tools: { read_big: tool({ description: '读取', inputSchema: z.object({ part: z.number() }), execute: async () => ({ path: 'D:\\big.txt', content: big }) }) },
+    }
+    const { model, calls } = scriptedModel([
+      call('read_big', { part: 1 }),
+      call('read_big', { part: 2 }),
+      call('read_big', { part: 3 }),
+      apiError(400, 'prompt is too long: 210000 tokens > 200000 maximum'),
+      text('读完了'),
+    ])
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [bigSkill] }, [bigSkill])
+
+    const count = (options: CallOptions, value: string) => JSON.stringify(options.prompt).split(value).length - 1
+    expect(count(calls[3]!, big)).toBe(3)
+    expect(count(calls[4]!, big)).toBe(1)
+    expect(count(calls[4]!, '上下文太长已省略')).toBe(2)
+    expect(sleep).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ summary: '读完了' })
+    expect(result.error).toBeUndefined()
+  })
+
+  it('重试几次仍然失败时说明原因', async () => {
+    const { model, calls } = scriptedModel(Array.from({ length: 5 }, () => apiError(503, 'Service Unavailable')))
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill])
+    expect(calls).toHaveLength(5)
+    expect(result.error).toBe('Service Unavailable（重试了 4 次仍然失败）')
+  })
+
+  it('认证失败等重试也没用的错误直接报告', async () => {
+    vi.mocked(sleep).mockClear()
+    const { model, calls } = scriptedModel([new Error('401 Unauthorized')])
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [documentSkill] }, [documentSkill])
+    expect(calls).toHaveLength(1)
+    expect(sleep).not.toHaveBeenCalled()
     expect(result.error).toBe('401 Unauthorized')
+  })
+
+  it('等待重试时被中断，就停止执行', async () => {
+    const controller = new AbortController()
+    vi.mocked(sleep).mockImplementationOnce(async () => {
+      controller.abort(new Error('用户中断'))
+      throw new Error('用户中断')
+    })
+    const { model, calls } = scriptedModel([apiError(429, 'Too Many Requests'), text('不应该到这里')])
+    const { executeSkills } = await import('@/agent/executor')
+    await expect(executeSkills({ host, model, messages, skills: [documentSkill], abortSignal: controller.signal }, [documentSkill])).rejects.toThrow('用户中断')
+    expect(calls).toHaveLength(1)
+  })
+})
+
+describe('工具结果的长度上限', () => {
+  const messages = [{ role: 'user' as const, content: '看看这个日志' }]
+  const log = Array.from({ length: 100_000 }, (_, i) => String(i % 10)).join('')
+  const logSkill: Skill = {
+    id: 'log',
+    name: '日志',
+    description: '读取日志',
+    instructions: '用 read_log 读取',
+    tools: { read_log: tool({ description: '读取', inputSchema: z.object({}), execute: async () => ({ path: 'D:\\app.log', content: log }) }) },
+  }
+
+  it('太长时先只给模型看开头，模型可以用 read_tool_output 分段读取后面的内容；执行记录中仍是完整的结果', async () => {
+    const { model, calls } = scriptedModel([
+      call('read_log', {}),
+      call('read_tool_output', { id: 'out-1', field: 'content', offset: 90_000, maxChars: 10_000 }),
+      text('日志末尾没有报错'),
+    ])
+    const { executeSkills } = await import('@/agent/executor')
+    const result = await executeSkills({ host, model, messages, skills: [logSkill] }, [logSkill])
+
+    // 还没有被截短的结果时不提供 read_tool_output
+    expect(toolsOf(calls[0]!)).toEqual(executorTools('read_log'))
+    expect(toolsOf(calls[1]!)).toEqual(executorTools('read_log', 'read_tool_output'))
+    const first = JSON.stringify(calls[1]!.prompt)
+    expect(first.length).toBeLessThan(60_000)
+    expect(first).toContain('D:\\\\app.log')
+    expect(first).toContain('这段共 100000 字')
+    expect(first).toContain('id「out-1」，field「content」')
+    // 读出的内容交给了模型
+    expect(JSON.stringify(calls[2]!.prompt)).toContain(log.slice(90_000))
+    // 交给角色回复的执行记录不含读取的步骤，结果是完整的
+    expect(result.toolCalls).toHaveLength(1)
+    expect(result.toolCalls[0]!.output).toEqual({ path: 'D:\\app.log', content: log })
+    expect(result.summary).toBe('日志末尾没有报错')
   })
 })

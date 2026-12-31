@@ -474,10 +474,13 @@ describe('名称与结果的转换', () => {
     expect(exposedToolName('server', `${'x'.repeat(100)}y`, taken)).not.toBe(long)
   })
 
-  it('结果：只有文字时直接给文字，过长时截断；资源与链接附上说明；结构化结果在没有文字时使用', async () => {
+  it('结果：只有文字时直接给文字，特别长时截断（出错信息较短时就截断）；资源与链接附上说明；结构化结果在没有文字时使用', async () => {
     const skillContext = context()
     expect(await toToolOutput({ content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] }, skillContext)).toBe('a\n\nb')
-    expect(String(await toToolOutput({ content: [{ type: 'text', text: 'x'.repeat(30_000) }] }, skillContext))).toContain('已截断')
+    // 交给模型时还会统一截短（见 src/agent/outputs.ts），这里只截断特别长的结果
+    expect(await toToolOutput({ content: [{ type: 'text', text: 'x'.repeat(30_000) }] }, skillContext)).toBe('x'.repeat(30_000))
+    expect(String(await toToolOutput({ content: [{ type: 'text', text: 'x'.repeat(500_000) }] }, skillContext))).toContain('已截断')
+    await expect(toToolOutput({ content: [{ type: 'text', text: 'x'.repeat(30_000) }], isError: true }, skillContext)).rejects.toThrow('已截断')
     expect(await toToolOutput({ content: [] }, skillContext)).toBe('（工具没有返回内容）')
     expect(await toToolOutput({ content: [], structuredContent: { count: 3 } }, skillContext)).toEqual({ data: { count: 3 } })
     expect(await toToolOutput({

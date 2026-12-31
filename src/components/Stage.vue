@@ -264,9 +264,9 @@ function resetSpeechTurn() {
   speechController = new AbortController()
 }
 
-// 正在说的这条回复：会话中最后一条桌宠的消息（流式输出时它就是最后一条）
+// 正在说的这条回复：回复所在的会话（汇报后台任务时不一定是当前的会话）中最后一条桌宠的消息（流式输出时它就是最后一条）
 function currentReply(): object | undefined {
-  const latest = chatStore.currentSession?.messages.at(-1)
+  const latest = chatStore.sessions.find((session) => session.id === chatStore.replyingSessionId)?.messages.at(-1)
   return latest?.role === 'assistant' ? toRaw(latest) : undefined
 }
 

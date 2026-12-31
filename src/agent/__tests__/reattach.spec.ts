@@ -118,6 +118,7 @@ function stateHost(overrides: Parameters<typeof createFakeHost>[0] = {}): AgentH
     office: { support: () => null, ...overrides.office },
     web: { canSearch: () => true, ...overrides.web },
     knowledge: { documents: () => [], canEmbed: () => false, ...overrides.knowledge },
+    background: { tasks: () => [], ...overrides.background },
   })
 }
 

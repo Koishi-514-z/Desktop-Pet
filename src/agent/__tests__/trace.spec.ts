@@ -1,6 +1,6 @@
 import type { Skill } from '@/agent/types'
 import { describe, expect, it } from 'vitest'
-import { applyAgentEvent, createTrace, finishTrace, hasExecution, startReply, traceStats } from '@/agent/trace'
+import { applyAgentEvent, createTrace, finishTrace, hasExecution, lastActivity, startReply, traceStats } from '@/agent/trace'
 import { summarizeInput } from '@/agent/utils'
 
 const fileSkill = { id: 'files', name: '本地文件' } as Skill
@@ -108,6 +108,45 @@ describe('执行过程', () => {
     expect(trace.error).toBe('429 Too Many Requests')
   })
 
+  it('模型请求出错后重试：显示在原来那一轮中，记下原因与次数；没写完的调用去掉，重试时重新编写', () => {
+    const trace = createTrace(0)
+    applyAgentEvent(trace, { type: 'step-start' }, 0)
+    applyAgentEvent(trace, { type: 'tool-call', toolCallId: 'call_0', toolName: 'read_file', input: { path: 'a.txt' } }, 100)
+    applyAgentEvent(trace, { type: 'tool-result', toolCallId: 'call_0', record: { toolName: 'read_file', input: { path: 'a.txt' }, output: 'A' } }, 200)
+    applyAgentEvent(trace, { type: 'tool-input', toolCallId: 'call_1', toolName: 'write_file', chars: 400 }, 300)
+    applyAgentEvent(trace, { type: 'retry', attempt: 1, delayMs: 2000, reason: '网络连接中断', error: 'terminated' }, 400)
+
+    const step = trace.nodes[0]!
+    expect(step).toMatchObject({ kind: 'step', status: 'running', retries: 1, retryReason: '网络连接中断', retryAt: 2400 })
+    expect(step.kind === 'step' && step.tools.map((tool) => [tool.id, tool.status])).toEqual([['call_0', 'done']])
+
+    // 重试的请求开始后接着记在这一轮中；调用 id 与重试前的相同时不会合并
+    applyAgentEvent(trace, { type: 'step-start' }, 2400)
+    applyAgentEvent(trace, { type: 'tool-call', toolCallId: 'call_0', toolName: 'write_file', input: { path: 'b.txt' } }, 2500)
+    applyAgentEvent(trace, { type: 'tool-result', toolCallId: 'call_0', record: { toolName: 'write_file', input: { path: 'b.txt' }, output: {} } }, 2600)
+    applyAgentEvent(trace, { type: 'step-finish', finishReason: 'tool-calls' }, 2700)
+
+    expect(trace.nodes).toHaveLength(1)
+    expect(step).toMatchObject({ status: 'done', retries: 1, startedAt: 0, endedAt: 2700 })
+    expect(step).not.toHaveProperty('retryAt')
+    expect(step.kind === 'step' && step.tools.map((tool) => [tool.name, tool.status])).toEqual([['read_file', 'done'], ['write_file', 'done']])
+    expect(traceStats(trace, 2700)).toMatchObject({ rounds: 1, toolCalls: 2, failed: 0 })
+  })
+
+  it('请求在开始前就失败时新建一轮显示重试；总结的那一轮重试后仍然标为总结', () => {
+    const trace = createTrace(0)
+    applyAgentEvent(trace, { type: 'step-start' }, 0)
+    applyAgentEvent(trace, { type: 'step-finish', finishReason: 'tool-calls' }, 100)
+    applyAgentEvent(trace, { type: 'retry', attempt: 1, delayMs: 3000, reason: '服务商限流', error: '429' }, 200)
+    expect(trace.nodes).toHaveLength(2)
+    expect(trace.nodes[1]).toMatchObject({ kind: 'step', status: 'running', retries: 1, retryAt: 3200 })
+
+    applyAgentEvent(trace, { type: 'step-start', summary: true }, 3200)
+    applyAgentEvent(trace, { type: 'step-finish', finishReason: 'stop' }, 3500)
+    expect(trace.nodes).toHaveLength(2)
+    expect(trace.nodes[1]).toMatchObject({ summary: true, status: 'done', retries: 1 })
+  })
+
   it('记录任务是否复杂；轮数用完后的总结单独标出，不算作一轮', () => {
     const trace = createTrace(0)
     applyAgentEvent(trace, { type: 'routing' }, 0)
@@ -120,6 +159,14 @@ describe('执行过程', () => {
     expect(trace.nodes[0]).toMatchObject({ kind: 'route', complex: true })
     expect(trace.nodes[2]).toMatchObject({ kind: 'step', summary: true, status: 'done' })
     expect(traceStats(trace, 300).rounds).toBe(1)
+  })
+
+  it('没有正常结束时，用最后一次有动静的时间估计什么时候中断的', () => {
+    const trace = createTrace(1000)
+    expect(lastActivity(trace)).toBe(1000)
+    applyAgentEvent(trace, { type: 'step-start' }, 2000)
+    applyAgentEvent(trace, { type: 'tool-call', toolCallId: 'a', toolName: 'deep_research', input: {} }, 3000)
+    expect(lastActivity(trace)).toBe(3000)
   })
 
   it('普通闲聊没有执行过工具', () => {

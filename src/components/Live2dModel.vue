@@ -12,6 +12,7 @@
  * - 原子动作（点头等，直接插值模型基本参数，叠加在当前动作之上）
  * - 鼠标拖拽移动模型、滚轮缩放模型
  * - 自适应窗口大小变化
+ * - 用快捷键隐藏 / 重新显示（不卸载模型）
  * - 与 Pinia store 双向同步（位置、缩放、可用动作/表情/碰撞区域列表）
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -87,6 +88,15 @@ function cancelTransformSave() {
   clearTimeout(transformSaveTimer)
   transformSaveTimer = undefined
   pendingTransform = {}
+}
+
+// 隐藏模型时的帧率（PIXI 允许的最低值）：动作、表情照常推进，重新显示时不会跳变，
+// 又不会为看不见的画面一直占用显卡
+const HIDDEN_FPS = 10
+
+function applyMaxFPS() {
+  if (!app.value) return
+  app.value.ticker.maxFPS = sceneStore.modelVisible ? sceneStore.maxFPS : HIDDEN_FPS
 }
 
 const localCurrentMotion = ref<{ group: string, index: number }>({ group: 'Idle', index: 0 })
@@ -530,13 +540,14 @@ onMounted(async () => {
   app.value.view.addEventListener?.('wheel', onWheel as EventListener, { passive: false })
   window.addEventListener('resize', onResize)
 
-  app.value.ticker.maxFPS = sceneStore.maxFPS
+  applyMaxFPS()
   app.value.ticker.add(onTick)
 
   // 桌面窗口中：在渲染（LOW 优先级）之后采样模型像素，用于鼠标穿透判断
   if (isTauri) {
     app.value.ticker.add(sampleModelHit, undefined, PIXI.UPDATE_PRIORITY.UTILITY)
-    setModelHitTester(() => modelHit)
+    // 模型隐藏时画布上仍有它的像素，不能算命中：点击要落到下方的程序上
+    setModelHitTester(() => sceneStore.modelVisible && modelHit)
   }
 
   // 加载 Live2D 模型
@@ -567,9 +578,12 @@ watch(() => sceneStore.resolution, (resolution) => {
 })
 
 // sceneStore 中的最大帧率发生变化时，同步到 ticker
-watch(() => sceneStore.maxFPS, (maxFPS) => {
-  if (!app.value) return
-  app.value.ticker.maxFPS = maxFPS
+watch(() => sceneStore.maxFPS, applyMaxFPS)
+
+// 隐藏、重新显示模型（画面由模板中的 class 控制）。正在拖拽时隐藏，就停在当前位置
+watch(() => sceneStore.modelVisible, (visible) => {
+  applyMaxFPS()
+  if (!visible) onPointerUp()
 })
 
 // 动作自带的声音（model3.json 中动作的 Sound）由库的 SoundManager 播放，库默认固定为 50% 音量，
@@ -655,7 +669,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="containerRef" class="live2d-container" data-passthrough></div>
+  <div ref="containerRef" class="live2d-container" :class="{ hidden: !sceneStore.modelVisible }" data-passthrough></div>
 </template>
 
 <style scoped>
@@ -663,6 +677,11 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   overflow: hidden;
+}
+
+/* 不能用 display: none：隐藏期间窗口大小变化时，要按容器的尺寸重新适配模型 */
+.live2d-container.hidden {
+  visibility: hidden;
 }
 
 .live2d-container :deep(canvas) {

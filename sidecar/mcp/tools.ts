@@ -15,8 +15,13 @@ import { mcpPermissionKind } from '@/mcp/config'
 
 /** 工具名的长度上限（OpenAI、Gemini 都是 64） */
 const MAX_TOOL_NAME_LENGTH = 64
-/** 交给模型的文字结果的长度上限 */
-const MAX_TEXT_LENGTH = 20_000
+/**
+ * 文字结果的长度上限：只是防止占用太多内存。交给模型时由执行模块统一截短，模型可以分段读取被截掉的部分（见 src/agent/outputs.ts），
+ * 所以这里留得比较宽
+ */
+const MAX_TEXT_LENGTH = 400_000
+/** 出错时错误信息的长度上限（错误信息不能分段读取） */
+const MAX_ERROR_LENGTH = 20_000
 /** 技能目录中最多列出的工具数量 */
 const MAX_LISTED_TOOLS = 12
 
@@ -108,7 +113,7 @@ async function confirm(context: SkillContext, server: McpServerHandle, tool: Mcp
   })
 }
 
-/** 把工具的结果换成交给模型的内容：文字原样（较长时截断），图片保存后附加到对话中，其他内容附上说明 */
+/** 把工具的结果换成交给模型的内容：文字原样（特别长时截断），图片保存后附加到对话中，其他内容附上说明 */
 export async function toToolOutput(result: CallToolResult, context: SkillContext): Promise<unknown> {
   const texts: string[] = []
   const images: string[] = []
@@ -143,8 +148,9 @@ export async function toToolOutput(result: CallToolResult, context: SkillContext
     }
   }
 
-  const text = truncate(texts.join('\n\n'), MAX_TEXT_LENGTH)
-  if (result.isError) throw new Error(text || notes.join('；') || '工具运行出错了')
+  const joined = texts.join('\n\n')
+  if (result.isError) throw new Error(truncate(joined, MAX_ERROR_LENGTH) || notes.join('；') || '工具运行出错了')
+  const text = truncate(joined, MAX_TEXT_LENGTH)
 
   const output: Record<string, unknown> = {}
   if (text) output.text = text

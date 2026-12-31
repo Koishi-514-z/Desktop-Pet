@@ -3,7 +3,7 @@ import type { BirpcReturn } from 'birpc'
 import type { LocalHost } from '@/agent/remote/host'
 import type { AgentClientFunctions, AgentServerFunctions, CodingAgentStatus, HostState, RunRequest, TextChannel, WireAgentResult } from '@/agent/remote/protocol'
 import type { RunHandle, RunPeer } from '@/agent/remote/runs'
-import type { AgentRunOptions, PermissionRequest, Skill, UserQuestion } from '@/agent/types'
+import type { AgentRunOptions, PermissionReply, PermissionRequest, Skill, UserQuestion } from '@/agent/types'
 import type { NamedFolder } from '@/files/types'
 import type { McpServers, McpServerStatus } from '@/mcp/config'
 import type { ModelSpec } from '@/utils/language-models'
@@ -98,6 +98,7 @@ export function serveAgent(channel: TextChannel, options: AgentServerOptions): A
     attachRun: (runId, afterSeq) => runs.attach(runId, afterSeq, peer),
     listRuns: () => runs.list(clientId),
     cancel: (runId) => runs.cancel(runId),
+    steer: (runId, input) => runs.steer(runId, input),
     hostCallback: (callId, key, args) => hostCalls.get(callId)?.[key]?.(...args),
     configureMcp: (servers) => options.mcp?.configure(servers) ?? [],
     reconnectMcp: (name) => options.mcp?.reconnect(name),
@@ -199,9 +200,10 @@ export function serveAgent(channel: TextChannel, options: AgentServerOptions): A
       ...(request.requestedSkills ? { requestedSkills: request.requestedSkills } : {}),
       ...(background ? { background } : {}),
       abortSignal: handle.signal,
+      ...(request.userInput ? { userInput: handle.inbox } : {}),
       onEvent: (event) => handle.event(toWireEvent(event)),
       ...(callbacks.has('requestPermission')
-        ? { requestPermission: (permission: PermissionRequest) => handle.skillHost('requestPermission', [permission]) as Promise<boolean> }
+        ? { requestPermission: (permission: PermissionRequest) => handle.skillHost('requestPermission', [permission]) as Promise<boolean | PermissionReply> }
         : {}),
       ...(callbacks.has('askUser')
         ? { askUser: (question: UserQuestion) => handle.skillHost('askUser', [question]) as Promise<string | null> }

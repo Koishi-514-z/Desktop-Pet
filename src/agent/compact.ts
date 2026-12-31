@@ -1,13 +1,13 @@
-import type { ModelMessage, StepResult, ToolResultPart, ToolSet } from 'ai'
+import type { ModelMessage, ToolResultPart } from 'ai'
 import type { AgentResult } from '@/agent/types'
 import { describeProgress, formatPlan } from '@/agent/plan'
-import { errorMessage, stringify, summarizeInput, truncate } from '@/agent/utils'
+import { summarizeInput, truncate } from '@/agent/utils'
 
 /**
  * 控制交给模型的上下文长度：
+ * - 单个工具结果太长：交给模型前截短，完整的结果可以分段读取（见 outputs.ts）；
  * - 工具执行中：上下文超过预算时，把较早的工具结果精简为摘要（保留路径、数量等要点，省略长内容）；
  * - 每一轮结束后：把工具调用整理成紧凑的记录保存在回复上，追问时交给意图识别与工具执行阶段；
- * - 工具调用的轮数用完时：把执行过程整理成文字记录，交给模型总结；
  * - 角色回复阶段：会话很长时只带最近的对话。
  */
 
@@ -220,42 +220,4 @@ export function trimDialog(messages: ModelMessage[], budget = DIALOG_BUDGET, ste
   while (latestUser >= 0 && messages[latestUser]!.role !== 'user') latestUser--
   if (latestUser === -1) return messages
   return messages.slice(Math.min(start, latestUser))
-}
-
-// ===== 轮数用完时：执行过程的文字记录，交给模型总结 =====
-
-/** 文字记录中工具结果的总长度预算 */
-export const TRANSCRIPT_BUDGET = 80_000
-const TRANSCRIPT_RESULT_MIN = 800
-const TRANSCRIPT_RESULT_MAX = 8000
-const TRANSCRIPT_TEXT_LENGTH = 3000
-const TRANSCRIPT_ERROR_LENGTH = 600
-
-/**
- * 把执行过程整理成文字记录。总结时不再提供工具，而部分服务商不接受「没有工具定义、却带着工具调用」的历史消息，
- * 所以把工具调用与结果写成文字交给模型。工具结果按数量平均分配长度预算
- */
-export function buildStepTranscript(steps: StepResult<ToolSet>[], budget = TRANSCRIPT_BUDGET): string {
-  const resultCount = steps.reduce((count, step) => count + step.content.filter((part) => part.type === 'tool-result').length, 0)
-  const perResult = Math.min(TRANSCRIPT_RESULT_MAX, Math.max(TRANSCRIPT_RESULT_MIN, Math.floor(budget / Math.max(1, resultCount))))
-
-  return steps
-    .map((step, index) => {
-      const lines = [`## 第 ${index + 1} 轮`]
-      const text = step.text.trim()
-      if (text) lines.push(truncate(text, TRANSCRIPT_TEXT_LENGTH))
-      for (const part of step.content) {
-        if (part.type === 'tool-call') {
-          lines.push(`- 调用 ${part.toolName}：${summarizeInput(part.input, { valueLength: 400, totalLength: 1000 }) || '（无参数）'}`)
-        }
-        else if (part.type === 'tool-result') {
-          lines.push(`- ${part.toolName} 的结果：${stringify(part.output, perResult)}`)
-        }
-        else if (part.type === 'tool-error') {
-          lines.push(`- ${part.toolName} 失败：${truncate(errorMessage(part.error), TRANSCRIPT_ERROR_LENGTH)}`)
-        }
-      }
-      return lines.join('\n')
-    })
-    .join('\n\n')
 }

@@ -1,16 +1,18 @@
-import type { KnowledgeHost, MemoryHost, ResearchHost, TasksHost, WebHost } from '@/agent/host'
+import type { BackgroundHost, KnowledgeHost, MemoryHost, ResearchHost, SchedulesHost, TasksHost, WebHost } from '@/agent/host'
 import type { AddOutcome } from '@/knowledge/api'
 import * as memoryApi from '@/memory/api'
 import { createReportId, loadReport, storeReport } from '@/research/store'
+import { useBackgroundTasksStore } from '@/stores/background-tasks'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { useMemoryStore } from '@/stores/memory'
+import { useSchedulesStore } from '@/stores/schedules'
 import { useTasksStore } from '@/stores/tasks'
 import { useToolsStore } from '@/stores/tools'
 import { loadDocument } from '@/utils/documents'
 import { fetchPage } from '@/web/page'
 import { webSearch } from '@/web/search'
 
-// 用户的数据（待办、记忆、知识库、研究报告）与网页：由对应的 store 管理
+// 用户的数据（待办、定时任务、记忆、知识库、研究报告）、后台任务与网页：由对应的 store 管理
 
 export const tasksHost: TasksHost = {
   list: async () => useTasksStore().tasks,
@@ -18,6 +20,24 @@ export const tasksHost: TasksHost = {
   update: async (id, patch) => useTasksStore().updateTask(id, patch),
   complete: async (id) => useTasksStore().completeTask(id),
   delete: async (ids) => useTasksStore().deleteTasks(ids),
+}
+
+export const schedulesHost: SchedulesHost = {
+  list: async () => useSchedulesStore().sorted,
+  create: async (input) => useSchedulesStore().create(input),
+  update: async (id, patch) => useSchedulesStore().update(id, patch),
+  delete: async (ids) => useSchedulesStore().remove(ids),
+  run: async (id) => useSchedulesStore().runNow(id),
+}
+
+export const backgroundHost: BackgroundHost = {
+  tasks: () => useBackgroundTasksStore().running.map(({ id, title, startedAt, progress, steerable }) => ({ id, title, startedAt, progress, steerable })),
+  steer: async (id, text) => {
+    if (!useBackgroundTasksStore().steer(id, text)) throw new Error('这个任务已经结束，或者不能补充要求')
+  },
+  stop: async (id) => {
+    if (!useBackgroundTasksStore().stop(id)) throw new Error('这个任务已经结束了')
+  },
 }
 
 export const memoryHost: MemoryHost = {

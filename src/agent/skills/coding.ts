@@ -41,6 +41,7 @@ export const codingSkill: Skill = {
 ${folders}
 - 编程工具改文件、运行命令前会请求用户许可；用户拒绝后它会停下来，结果的 rejected 中列出被拒绝的操作，总结时如实说明。
 - 用户要在刚才的基础上修改、追问刚才的任务时，用 ${CONTINUE_CODING_TASK_TOOL}（task_id 用之前返回的），不要重新开始。
+- 同一个项目中已经有编程任务在后台进行时（对话中会注明），不要再开一个，免得互相改乱：告诉用户等它做完，或者给它补充要求。
 - 结果中的 reply 是编程工具自己的说明，changed_files 是改动的文件。向用户总结时说清改了什么、测试或构建是否通过；不要声称做了编程工具没有做的事。
 - 代码项目中的修改都交给编程工具，不要自己用写文件、运行脚本的工具改代码。`
   },
@@ -49,6 +50,7 @@ ${folders}
     [CONTINUE_CODING_TASK_TOOL]: tool({ description: CONTINUE_DESCRIPTION, inputSchema: continueCodingTaskInput }),
   },
   sidecarOnly: true,
+  longTools: [RUN_CODING_TASK_TOOL, CONTINUE_CODING_TASK_TOOL],
 }
 
 /** 编程工具的许可类型（见 sidecar/coding/skill.ts 的 toPermissionRequest）→ 设置中显示的文字 */

@@ -1,6 +1,7 @@
 import type { ModelMessage } from 'ai'
 import type { CodingSettings, RunModels } from '@/agent/remote/protocol'
-import type { AgentEvent, AgentResult, AgentRunOptions, DirectToolCall, Skill, SkillHost } from '@/agent/types'
+import type { UserInbox } from '@/agent/inbox'
+import type { AgentEvent, AgentResult, AgentRunOptions, DirectToolCall, Skill, UserHost } from '@/agent/types'
 import { runAgent, runProactiveAgent } from '@/agent'
 import type { RemoteAgent } from '@/host/remote'
 import { agentHost } from '@/host'
@@ -15,7 +16,7 @@ const RECONNECT_WAIT = 60_000
  * 一次 Agent 运行（意图识别与工具执行，见 agent/index.ts 的 runAgent）。
  * 模型以 ModelSpec 传入、技能以技能对象传入，在 Agent 进程中运行时只把 id 与连接信息发过去
  */
-export interface AgentTask extends SkillHost {
+export interface AgentTask extends UserHost {
   /** chat：用户的请求；proactive：主动交互前获取信息（技能只保留了读取信息的工具） */
   mode?: 'chat' | 'proactive'
   models: RunModels
@@ -27,6 +28,8 @@ export interface AgentTask extends SkillHost {
   coding?: CodingSettings
   /** 背景信息（如相关的记忆），可以是还在准备的 Promise */
   background?: string | Promise<string>
+  /** 用户在执行中补充的消息（见 AgentRunOptions.userInput）：在 Agent 进程中运行时转发过去 */
+  userInput?: UserInbox
   onEvent?: (event: AgentEvent) => void
   abortSignal?: AbortSignal
 }

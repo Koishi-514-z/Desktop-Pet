@@ -5,14 +5,17 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ASK_USER_TOOL } from '@/agent/ask'
 import { COMPLEX_MAX_STEPS, LOAD_SKILLS_TOOL } from '@/agent/executor'
 import { PLAN_TOOL, planProgress } from '@/agent/plan'
-import { isTraceRunning, traceStats } from '@/agent/trace'
+import { internalSkills } from '@/agent/skills'
+import { isTraceRunning, lastActivity, traceStats } from '@/agent/trace'
 import { useAgentStore } from '@/stores/agent'
 import { useMcpStore } from '@/stores/mcp'
 
 const props = defineProps<{
   trace: AgentTrace
-  // 是否是正在生成的这条回复
+  // 是否还在进行：正在生成的这条回复，或者还在后台进行的任务
   live: boolean
+  // 任务转到了后台：进度显示在任务栏中，这里默认收起
+  background?: boolean
 }>()
 
 // ===== 时间 =====
@@ -37,15 +40,6 @@ onBeforeUnmount(() => clearInterval(timer))
 // 应用在执行中途被关闭时，执行过程没有结束时间，以最后一次活动的时间为准
 const interrupted = computed(() => !props.live && isTraceRunning(props.trace))
 
-function lastActivity(trace: AgentTrace): number {
-  const times = trace.nodes.flatMap((node) => [
-    node.startedAt,
-    node.endedAt ?? 0,
-    ...(node.kind === 'step' ? node.tools.flatMap((tool) => [tool.startedAt, tool.endedAt ?? 0]) : []),
-  ])
-  return Math.max(trace.startedAt, ...times)
-}
-
 const now = computed(() => (running.value ? clock.value : props.trace.endedAt ?? lastActivity(props.trace)))
 
 function formatDuration(ms: number): string {
@@ -60,11 +54,12 @@ function elapsed(item: { startedAt: number, endedAt?: number }): string {
 
 // ===== 展开与收起 =====
 
-// 进行中时默认展开；结束后自动收起，用户手动操作过就不再自动改变
-const expanded = ref(running.value)
+// 进行中时默认展开；结束或者转到后台后自动收起，用户手动操作过就不再自动改变
+const expandByDefault = computed(() => running.value && !props.background)
+const expanded = ref(expandByDefault.value)
 let toggledByUser = false
 
-watch(running, (value) => {
+watch(expandByDefault, (value) => {
   if (!toggledByUser) expanded.value = value
 })
 
@@ -88,7 +83,7 @@ const agentStore = useAgentStore()
 const mcpStore = useMcpStore()
 
 // 工具名对应的技能名称（MCP 服务器的工具对应服务器的名称）
-const toolSkillNames = new Map(agentStore.skills.flatMap((skill) => Object.keys(skill.tools).map((name) => [name, skill.name] as const)))
+const toolSkillNames = new Map([...agentStore.skills, ...internalSkills].flatMap((skill) => Object.keys(skill.tools).map((name) => [name, skill.name] as const)))
 // 技能 id → 名称（用户指定的技能记录的是 id）
 const skillName = (id: string) => agentStore.getSkillById(id)?.name ?? id
 
@@ -166,13 +161,28 @@ function routeResult(node: Extract<TraceNode, { kind: 'route' }>): string {
   return parts.join(' · ')
 }
 
+/** 正在等待重试时，还要等几秒 */
+function retryWait(step: TraceStep): number | undefined {
+  if (!running.value || step.status !== 'running' || step.retryAt === undefined) return undefined
+  return Math.max(0, Math.ceil((step.retryAt - now.value) / 1000))
+}
+
+/** 模型请求出错后的重试：等待中显示还要等多久，之后显示重试了几次 */
+function retryText(step: TraceStep): string {
+  if (!step.retries) return ''
+  const wait = retryWait(step)
+  if (wait === undefined) return `${step.retryReason}，重试了 ${step.retries} 次`
+  return wait > 0 ? `${step.retryReason}，${wait} 秒后第 ${step.retries} 次重试` : `${step.retryReason}，正在第 ${step.retries} 次重试`
+}
+
 function stepMeta(step: TraceStep): string {
   const parts: string[] = []
-  if (step.summary) parts.push('轮数用完了，根据已有信息总结')
+  if (step.summary) parts.push(step.stopReason === 'loop' ? '在原地打转，停下来根据已有信息总结' : '轮数用完了，根据已有信息总结')
   else if (step.finishReason) parts.push(FINISH_REASONS[step.finishReason] ?? step.finishReason)
-  else if (step.status === 'running' && !step.direct) parts.push(step.tools.length ? '调用工具中' : '思考中')
+  else if (step.status === 'running' && !step.direct && retryWait(step) === undefined) parts.push(step.tools.length ? '调用工具中' : '思考中')
+  parts.push(retryText(step))
   if (step.outputTokens !== undefined) parts.push(`${step.outputTokens} tokens`)
-  return parts.join(' · ')
+  return parts.filter(Boolean).join(' · ')
 }
 
 function toolStateText(tool: TraceTool): string {
@@ -188,6 +198,7 @@ const activity = computed(() => {
   const node = [...props.trace.nodes].reverse().find((item) => item.status === 'running')
   if (!node) return '准备中…'
   if (node.kind !== 'step') return `${nodeTitle(node)}中…`
+  if (retryWait(node) !== undefined) return `${nodeTitle(node)} · ${retryText(node)}`
   const tool = [...node.tools].reverse().find((item) => item.status === 'running')
   if (!tool) return `${nodeTitle(node)} · 思考中…`
   if (tool.name === ASK_USER_TOOL && tool.input !== undefined) return `${nodeTitle(node)} · 正在等待你的回答`

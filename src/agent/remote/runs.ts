@@ -1,4 +1,6 @@
 import type { DetachedRun, RunRequest, SkillHostEventName, WireAgentEvent, WireAgentResult } from '@/agent/remote/protocol'
+import type { UserInput } from '@/agent/types'
+import { UserInbox } from '@/agent/inbox'
 import type { ModelUsageSource } from '@/utils/language-models'
 
 /**
@@ -33,6 +35,8 @@ export interface RunPeer {
 export interface RunHandle {
   readonly id: string
   readonly signal: AbortSignal
+  /** 用户在执行中补充的消息（界面用 steer 发来） */
+  readonly inbox: UserInbox
   callHost: (namespace: string, method: string, args: unknown[]) => Promise<unknown>
   hostEvent: (namespace: string, method: string, args: unknown[]) => void
   skillHost: (name: 'requestPermission' | 'askUser', args: unknown[]) => Promise<unknown>
@@ -75,6 +79,8 @@ interface RunState {
   mode: RunRequest['mode']
   tag?: string
   controller: AbortController
+  /** 用户在执行中补充的消息 */
+  inbox: UserInbox
   /** 当前接着这次运行的连接；界面断开时为 null */
   peer: RunPeer | null
   /** 这个连接在等的结果（runAgent 或 attachRun 的返回值） */
@@ -117,6 +123,7 @@ export class AgentRuns {
       mode: request.mode,
       ...(request.tag !== undefined ? { tag: request.tag } : {}),
       controller: new AbortController(),
+      inbox: new UserInbox(),
       peer,
       receiver: deferred(),
       log: [],
@@ -204,6 +211,12 @@ export class AgentRuns {
     state.controller.abort(reason)
   }
 
+  /** 用户在执行中补充的消息：放进这次运行的收件箱，执行模块在下一次调用模型前取走。运行已经结束时忽略（由界面另外处理） */
+  steer(runId: string, input: UserInput) {
+    const state = this.runs.get(runId)
+    if (state && !state.outcome) state.inbox.push(input)
+  }
+
   /** 进行中与等界面取结果的运行数 */
   get size(): number {
     return this.runs.size
@@ -279,6 +292,7 @@ export class AgentRuns {
     return {
       id: state.id,
       signal: state.controller.signal,
+      inbox: state.inbox,
       callHost: async (namespace, method, args) => {
         const peer = await this.peerOf(state)
         try {
